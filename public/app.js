@@ -1,0 +1,847 @@
+import * as C from './core.js';
+
+const DEMO = !!window.BUDGET_DEMO;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const { dh, fmt } = C;
+
+/* ---------- app state ---------- */
+let S = C.emptyState(), ME = null, MEMBERS = [], HH = 'Budget', REV = 0;
+let queue = [], cur = C.ymOf(C.todayISO()), tab = 'home', dirty = false, showAll = 0;
+const filt = { q: '', acct: '', cat: '', by: '' };
+const isAdmin = () => ME?.role === 'admin';
+
+/* ---------- backend: real server ---------- */
+class ApiError extends Error { constructor(s, m) { super(m); this.status = s; } }
+const Remote = {
+  async call(path, body, method = body ? 'POST' : 'GET') {
+    let r;
+    try { r = await fetch('/api/' + path, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json', 'x-budget': '1' } : {}, body: body ? JSON.stringify(body) : undefined }); }
+    catch { throw new ApiError(0, 'Hors ligne'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(r.status, j.error || 'Erreur ' + r.status);
+    return j;
+  },
+  status() { return this.call('status'); },
+  setup(b) { return this.call('setup', b); }, login(b) { return this.call('login', b); }, join(b) { return this.call('join', b); },
+  logout() { return this.call('logout', {}); }, password(b) { return this.call('password', b); }, profile(b) { return this.call('profile', b); },
+  state(since) { return this.call('state?since=' + since); }, ops(ops) { return this.call('ops', { ops }); },
+  invite(b) { return this.call('invite', b); }, member(b) { return this.call('member', b); },
+  tokens() { return this.call('tokens'); }, token(b) { return this.call('tokens', b); },
+};
+
+/* ---------- backend: demo (runs entirely in the browser, same rules as the server) ---------- */
+const Demo = (() => {
+  const KEY = 'budget-demo-v2';
+  const users = [{ id: 'u-papa', name: 'Papa', role: 'admin', color: '#2f6f5e', username: 'papa' }, { id: 'u-maman', name: 'Maman', role: 'member', color: '#c2577a', username: 'maman' }];
+  let db;
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
+  const toState = () => { const s = C.emptyState(); for (const [k, m] of Object.entries(db.items)) for (const [id, d] of Object.entries(m)) s[k].set(id, d); return s; };
+  const put = (k, id, d) => { db.items[k] ||= {}; if (d == null) { delete db.items[k][id]; db.deleted[k + ':' + id] = 1; } else db.items[k][id] = d; };
+  function materialize() {
+    const s = toState(), known = new Set([...s.tx.keys(), ...Object.keys(db.deleted).filter(k => k.startsWith('tx:')).map(k => k.slice(3))]);
+    for (const x of C.dueAutoTx(s, C.todayISO(), known)) put('tx', x.id, x.d);
+  }
+  function seed() {
+    db = { items: {}, deleted: {}, me: 'u-papa' };
+    for (const it of C.seedItems()) put(it.k, it.id, it.d);
+    const now = C.ymOf(C.todayISO()), start = C.addMonth(now, -5), today = C.todayISO();
+    db.items.cat['c-courses'].target.amt = 300000;
+    const autos = { 'c-house': [5, 'Banque – crédit maison'], 'c-creche': [2, 'Crèche Les Petits Pas'], 'c-phone': [10, 'Maroc Telecom'], 'c-fibre': [12, 'Fibre Optique'],
+      'c-thermomix': [15, 'Thermomix – crédit'], 'c-youtube': [8, 'YouTube Premium'], 'c-google': [8, 'Google One'], 'c-spotify': [18, 'Spotify'], 'c-claude': [3, 'Claude'], 'c-glovo': [20, 'Glovo Prime'], 'c-decouvert': [1, 'Remboursement découvert'] };
+    for (const [cid, [day, payee]] of Object.entries(autos)) { const c = db.items.cat[cid]; c.auto = { day, amt: c.target.amt, acct: 'a-main', payee, from: start }; }
+    db.items.cat['c-thermomix'].debt = { balance: 960000, from: start };
+    put('group', 'g-save', { name: 'Épargne (exemple)', order: 9 });
+    put('cat', 'c-vac', { group: 'g-save', name: 'Vacances d’été', order: 0, target: { type: 'date', amt: 1200000, by: C.addMonth(now, 8) } });
+    put('cat', 'c-aid', { group: 'g-save', name: 'Aïd & fêtes', order: 1, target: { type: 'date', amt: 500000, by: C.addMonth(now, 5) } });
+    let seedN = 7; const rnd = () => (seedN = (seedN * 9301 + 49297) % 233280) / 233280;
+    const shop = [['Marjane', 'u-maman', 380, 560], ['BIM', 'u-maman', 70, 140], ['Carrefour Market', 'u-papa', 220, 380], ['Marché du quartier', 'u-maman', 100, 200], ['Boulangerie', 'u-papa', 20, 50]];
+    put('tx', 'rev-1', { date: today, amt: -18900, cat: null, acct: 'a-main', payee: 'PHARMACIE AL AMAL', memo: 'SMS : Paiement de 189,00 MAD chez PHARMACIE AL AMAL', by: 'u-papa', review: 1 });
+    for (let m = start; m <= now; m = C.addMonth(m, 1)) {
+      const last = m === now ? Number(today.slice(8, 10)) : C.daysInMonth(m), d = n => `${m}-${String(Math.min(n, last)).padStart(2, '0')}`;
+      put('tx', 'inc-' + m, { date: d(1), amt: 2100000, cat: 'income', acct: 'a-main', payee: 'Salaire (exemple)', memo: 'Données de démonstration', by: 'u-papa' });
+      const s = toState(); for (const p of C.fillPlan(s, m).plan) put('assign', C.assignId(m, p.cat), { ym: m, cat: p.cat, amt: p.newAssigned });
+      for (let day = 2; day <= last; day += 3) { const [payee, by, lo, hi] = shop[Math.floor(rnd() * shop.length)]; put('tx', `g-${m}-${day}`, { date: d(day), amt: -Math.round((lo + rnd() * (hi - lo))) * 100, cat: 'c-courses', acct: by === 'u-maman' ? 'a-cash' : 'a-main', payee, memo: '', by }); }
+      for (const day of [4, 14, 24]) if (day <= last) put('tx', `f-${m}-${day}`, { date: d(day), amt: -Math.round(300 + rnd() * 90) * 100, cat: 'c-gasoil', acct: 'a-main', payee: 'Afriquia', memo: '', by: 'u-papa' });
+      if (20 <= last) put('tx', 'e-' + m, { date: d(20), amt: -Math.round(400 + rnd() * 95) * 100, cat: 'c-eau', acct: 'a-main', payee: 'Redal', memo: '', by: 'u-papa' });
+      put('tx', 'cash-' + m, { date: d(2), amt: 150000, to: 'a-cash', acct: 'a-main', cat: null, payee: 'Retrait DAB', memo: '', by: 'u-papa' });
+    }
+    materialize();
+    save();
+  }
+  try { db = JSON.parse(localStorage.getItem(KEY)); } catch {}
+  if (!db?.items) seed();
+  const me = () => users.find(u => u.id === db.me);
+  return {
+    users, reset() { seed(); }, switchUser() { db.me = db.me === 'u-papa' ? 'u-maman' : 'u-papa'; save(); },
+    async status() { return { needsSetup: false, user: me() }; },
+    async state() {
+      materialize(); save();
+      const s = toState(), u = me(), shared = id => !!s.cat.get(id)?.shared, items = [];
+      for (const [k, m] of Object.entries(db.items)) for (const [id, d] of Object.entries(m)) if (C.canSeeItem(k, d, u, shared)) items.push({ k, id, d });
+      return { rev: 1, full: true, items, me: u, members: users, household: 'Budget de la maison · démo' };
+    },
+    async ops(ops) {
+      const s = toState(), u = me();
+      for (const o of ops) {
+        if (u.role !== 'admin') {
+          if (o.k !== 'tx') throw new ApiError(403, 'Seul l’administrateur peut modifier le budget.');
+          const prev = s.tx.get(o.id);
+          if (prev && prev.by !== u.id && !s.cat.get(prev.cat)?.shared) throw new ApiError(403, 'Accès refusé');
+          if (o.d && o.d.cat != null && !s.cat.get(o.d.cat)?.shared) throw new ApiError(403, 'Enveloppe non partagée');
+        }
+        let d = o.d; if (o.k === 'tx' && d) d = { ...d, by: s.tx.get(o.id)?.by || d.by || u.id };
+        put(o.k, o.id, d);
+      }
+      save(); return { rev: 1 };
+    },
+    async invite() { return { code: 'DEMO2026' }; }, async member() { return { ok: true }; },
+    async tokens() { return { tokens: [] }; }, async token() { return { token: 'bt_' + '0'.repeat(40) + ' (démo)' }; },
+    async password() { return { ok: true }; }, async profile() { return { ok: true }; }, async logout() { location.reload(); },
+  };
+})();
+const B = DEMO ? Demo : Remote;
+
+/* ---------- sync ---------- */
+const cacheKey = () => 'budget-cache-' + ME?.id;
+function applyLocal(o) { const m = S[o.k]; if (!m) return; o.d == null ? m.delete(o.id) : m.set(o.id, o.d); }
+function saveCache() {
+  if (DEMO || !ME) return;
+  try { localStorage.setItem(cacheKey(), JSON.stringify({ rev: REV, me: ME, members: MEMBERS, hh: HH, items: C.KINDS.flatMap(k => [...S[k]].map(([id, d]) => ({ k, id, d }))) })); localStorage.setItem('budget-queue', JSON.stringify(queue)); } catch {}
+}
+function loadCache(uid) {
+  try { const c = JSON.parse(localStorage.getItem('budget-cache-' + uid)); if (!c) return false; S = C.emptyState(); c.items.forEach(applyLocal); REV = c.rev; ME = c.me; MEMBERS = c.members; HH = c.hh; queue = JSON.parse(localStorage.getItem('budget-queue') || '[]'); queue.forEach(applyLocal); return true; } catch { return false; }
+}
+function setSync(state) { const el = $('#sync'); el.className = 'sync ' + (state || ''); el.title = { '': 'Synchronisé', pending: 'Synchronisation…', off: 'Hors ligne — les changements seront envoyés plus tard' }[state || '']; }
+
+async function pull(full = false) {
+  try {
+    const res = await B.state(full ? 0 : REV);
+    if (res.full) S = C.emptyState();
+    res.items.forEach(applyLocal);
+    REV = res.rev; ME = res.me; MEMBERS = res.members; HH = res.household || HH;
+    queue.forEach(applyLocal);
+    saveCache(); setSync(queue.length ? 'pending' : '');
+    if (res.full || res.items.length) softRender();
+  } catch (e) { if (e.status === 401) return showAuth('login'); setSync('off'); }
+}
+let flushing = false, flushTimer = 0;
+function push(ops) {
+  if (!ops.length) return;
+  ops.forEach(applyLocal); queue.push(...ops); saveCache(); setSync('pending'); render();
+  clearTimeout(flushTimer); flushTimer = setTimeout(flush, 350);
+}
+async function flush() {
+  if (flushing || !queue.length) return; flushing = true;
+  const batch = queue.slice(0, 500);
+  try {
+    await B.ops(batch); queue.splice(0, batch.length); saveCache();
+    setSync(queue.length ? 'pending' : '');
+    if (queue.length) setTimeout(flush, 50); else if (DEMO) await pull(true);
+  } catch (e) {
+    if (e.status === 401) { flushing = false; return showAuth('login'); }
+    if (e.status >= 400) { toast(e.message); queue.splice(0, batch.length); saveCache(); await pull(true); }
+    else { setSync('off'); setTimeout(flush, 5000); }
+  } finally { flushing = false; }
+}
+function softRender() { // don't redraw under the user's fingers
+  const a = document.activeElement;
+  if (a && $('#view').contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) { dirty = true; return; }
+  if (document.querySelector('.sheet-bg')) { dirty = true; return; }
+  render();
+}
+document.addEventListener('focusout', () => setTimeout(() => { if (dirty && !document.querySelector('.sheet-bg')) { dirty = false; render(); } }, 50));
+setInterval(() => { if (ME && document.visibilityState === 'visible') { pull(); flush(); } }, 15000);
+document.addEventListener('visibilitychange', () => { if (ME && document.visibilityState === 'visible') pull(); });
+addEventListener('online', () => flush());
+
+/* ---------- helpers ---------- */
+const monthName = ym => { const [y, m] = ym.split('-').map(Number); return new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(Date.UTC(y, m - 1, 1)); };
+const shortMonth = ym => { const [y, m] = ym.split('-').map(Number); return new Intl.DateTimeFormat('fr-FR', { month: 'short', timeZone: 'UTC' }).format(Date.UTC(y, m - 1, 1)); };
+const dayName = iso => { const [y, m, d] = iso.split('-').map(Number); return new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(Date.UTC(y, m - 1, d)); };
+const member = id => MEMBERS.find(m => m.id === id) || (id === 'auto' ? { name: 'Prélèvements auto', color: '#7d8782' } : { name: '?', color: '#999' });
+const avatar = (id, cls = 'sm') => { const m = member(id); return `<span class="avatar ${cls}" style="background:${esc(m.color)}" title="${esc(m.name)}">${id === 'auto' ? '↻' : esc(m.name.slice(0, 1).toUpperCase())}</span>`; };
+const catName = id => id === 'income' ? 'Revenu' : S.cat.get(id)?.name || 'À catégoriser';
+const acctName = id => S.account.get(id)?.name || '—';
+const evalAmt = s => { // "500+200" works, like YNAB
+  const t = String(s).replace(/[\s  ]|dh/gi, '').replace(/,/g, '.');
+  if (!t) return 0;
+  if (!/^[-+]?[\d.]+([-+][\d.]+)*$/.test(t)) return NaN;
+  return Math.round(t.split(/(?=[-+])/).reduce((s, x) => s + Number(x), 0) * 100);
+};
+let toastT; function toast(msg) { document.querySelector('.toast')?.remove(); const el = document.createElement('div'); el.className = 'toast'; el.textContent = msg; document.body.append(el); clearTimeout(toastT); toastT = setTimeout(() => el.remove(), 3200); }
+const visibleCats = () => C.catsInOrder(S).filter(c => !c.hidden);
+const catOptions = (sel, { income = false, none = false } = {}) => {
+  let h = none ? `<option value="">À catégoriser</option>` : '';
+  if (income && isAdmin()) h += `<option value="income" ${sel === 'income' ? 'selected' : ''}>💰 Revenu (à assigner)</option>`;
+  for (const g of C.sorted(S.group)) {
+    const cs = visibleCats().filter(c => c.group === g.id); if (!cs.length) continue;
+    h += `<optgroup label="${esc(g.name)}">` + cs.map(c => `<option value="${c.id}" ${sel === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('') + '</optgroup>';
+  }
+  return h;
+};
+const acctOptions = sel => C.sorted(S.account).filter(a => !a.hidden || a.id === sel).map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+const envState = (x, r) => { // pace-aware: 30 % left with 3 days to go is fine, 30 % left on the 5th is not
+  const pct = x.funded > 0 ? Math.max(0, Math.min(1, x.available / x.funded)) : (x.available > 0 ? 1 : 0);
+  if (x.available < 0) return { pct, cls: 'bad', label: '⚠ Dépassé' };
+  if (x.available === 0) return { pct, cls: 'bad', label: '● Vide' };
+  const live = r && r.days && cur === C.ymOf(C.todayISO());
+  const ratio = live ? pct / (r.days / C.daysInMonth(cur)) : pct / .5;
+  if (ratio >= .9) return { pct, cls: '', label: live ? '✓ Bon rythme' : '✓ OK' };
+  if (ratio >= .5) return { pct, cls: 'warn', label: '● Attention' };
+  return { pct, cls: 'bad', label: '● Ralentir' };
+};
+const availPill = x => {
+  if (x.available < 0) return `<span class="pill bad num">⚠ ${dh(x.available)}</span>`;
+  if (x.status === 'under') return `<span class="pill warn num">${dh(x.available)}</span>`;
+  if (x.available > 0) return `<span class="pill good num">${dh(x.available)}</span>`;
+  return `<span class="pill zero num">${dh(0)}</span>`;
+};
+const targetProgress = (c, x) => { // how much of this month's target is funded, 0..1
+  const t = c.target; if (!t?.amt) return null;
+  if (x.need <= 0) return 1;
+  const done = t.type === 'refill' ? Math.max(0, x.carry) + x.assigned : x.assigned;
+  return Math.max(0, Math.min(1, done / (done + x.need)));
+};
+const targetHint = c => {
+  const t = c.target; if (!t?.amt) return '';
+  if (t.type === 'refill') return `Avoir ${dh(t.amt)} / mois`;
+  if (t.type === 'date') return `${dh(t.amt)} pour ${monthName(t.by || cur)}`;
+  return `${dh(t.amt)} / mois`;
+};
+
+/* ---------- shell ---------- */
+const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  budget: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M8 15h3"/>',
+  tx: '<path d="M4 7h13l-3-3M20 17H7l3 3"/>',
+  reports: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+};
+const TABS = () => (isAdmin()
+  ? [['home', 'Accueil'], ['budget', 'Budget'], ['tx', 'Opérations'], ['reports', 'Rapports'], ['settings', 'Réglages']]
+  : [['home', 'Accueil'], ['tx', 'Mes dépenses'], ['settings', 'Réglages']]);
+
+function render() {
+  if (!ME) return;
+  if (!TABS().some(([k]) => k === tab)) tab = 'home';
+  $('#tabs').innerHTML = TABS().map(([k, l]) => `<button data-tab="${k}" aria-selected="${k === tab}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>${l}</button>`).join('');
+  $('#hhName').textContent = HH;
+  $('#monthLabel').textContent = innerWidth < 600 ? `${shortMonth(cur)} ${cur.slice(0, 4)}` : monthName(cur);
+  $('#todayM').classList.toggle('hide', cur === C.ymOf(C.todayISO()));
+  $('#monthbar').classList.toggle('hide', tab === 'settings');
+  const mb = $('#meBtn'); mb.textContent = ME.name.slice(0, 1).toUpperCase(); mb.style.background = ME.color;
+  if (DEMO) { const d = $('#demoSwitch'); d.classList.remove('hide'); d.textContent = isAdmin() ? '👁 Voir comme Maman' : '👁 Revenir à Papa'; }
+  const v = $('#view');
+  v.innerHTML = { home: viewHome, budget: viewBudget, tx: viewTx, reports: viewReports, settings: viewSettings }[tab]();
+  if (tab === 'reports') mountCharts();
+}
+
+/* ---------- Accueil ---------- */
+function envelopeCard(c, r) {
+  const x = r.cats.get(c.id), { pct, cls, label } = envState(x, r);
+  const perDay = r.days && x.available > 0 ? Math.floor(x.available / r.days / 100) * 100 : 0;
+  const status = `<span class="pill ${cls || 'good'}">${label}</span>`;
+  return `<button class="env" data-addcat="${c.id}">
+    <div class="name">${esc(c.name)}<span class="spacer"></span>${status}</div>
+    <div class="left num">${fmt(x.available)} <small>DH ${x.available < 0 ? 'de trop' : 'restants'}</small></div>
+    <div class="gauge ${cls}" role="img" aria-label="${Math.round(pct * 100)} % restant"><i style="width:${Math.round(pct * 100)}%"></i></div>
+    <div class="meta"><span>Dépensé ${dh(x.spent)} sur ${dh(x.funded)}</span>${perDay ? `<span class="num">≈ ${dh(perDay)}/jour</span>` : ''}</div>
+    <div class="meta"><span class="add">＋ Ajouter une dépense</span>${r.days && cur === C.ymOf(C.todayISO()) ? `<span>${r.days} j restants</span>` : ''}</div>
+  </button>`;
+}
+function feed(limit = 6) {
+  const txs = [...S.tx].map(([id, t]) => ({ id, ...t })).filter(t => !t.to).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)).slice(0, limit);
+  if (!txs.length) return `<div class="empty small">Aucune opération pour l’instant.</div>`;
+  return `<div class="card feed">${txs.map(t => `<div class="it" data-tx="${t.id}" style="cursor:pointer">${avatar(t.by)}<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.payee || catName(t.cat))}</div><div class="tiny faint">${esc(member(t.by).name)} · ${esc(catName(t.cat))} · ${esc(dayName(t.date))}</div></div><div class="num" style="font-weight:700;${t.amt > 0 ? 'color:var(--good)' : ''}">${t.amt > 0 ? '+' : ''}${dh(t.amt)}</div></div>`).join('')}</div>`;
+}
+function viewHome() {
+  const r = C.compute(S, cur), today = C.todayISO();
+  const shared = visibleCats().filter(c => c.shared);
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: C.TZ }).format(new Date()));
+  let h = `<div class="hello">${hour < 18 ? 'Bonjour' : 'Bonsoir'} ${esc(ME.name)} 👋</div>`;
+  if (!isAdmin()) {
+    h += `<p class="muted" style="margin:4px 0 16px">Voici ce qu’il reste dans vos enveloppes ${cur === C.ymOf(today) ? 'ce mois-ci' : 'en ' + monthName(cur)}.</p>`;
+    h += shared.length ? `<div class="envs">${shared.map(c => envelopeCard(c, r)).join('')}</div>` : `<div class="card empty">Aucune enveloppe n’est encore partagée avec vous.</div>`;
+    h += `<div class="section-title"><h2>Dernières dépenses</h2></div>` + feed(8);
+    return h;
+  }
+  // admin
+  const rtaCls = r.rta === 0 ? 'zero' : r.rta > 0 ? 'pos' : 'neg';
+  const plan = C.fillPlan(S, cur);
+  h += `<div class="rta ${rtaCls}" style="margin-top:14px"><div><div class="lbl">${r.rta === 0 ? '✓ Chaque dirham a un job' : r.rta > 0 ? 'À assigner' : '⚠ Trop assigné'}</div>
+    <div class="big num">${dh(r.rta)}</div>
+    <div class="sub">${r.rta > 0 ? 'Donnez un job à cet argent avant de le dépenser.' : r.rta < 0 ? 'Retirez de l’argent d’une enveloppe pour revenir à zéro.' : 'Budget équilibré pour l’instant.'}</div></div>
+    <span class="spacer"></span>
+    ${plan.total > 0 ? `<button class="btn primary" data-act="fill">⚡ Remplir les objectifs · ${dh(plan.total)}</button>` : ''}
+    ${r.rta < 0 ? `<button class="btn" data-go="budget">Ouvrir le budget</button>` : ''}</div>`;
+  const over = visibleCats().filter(c => r.cats.get(c.id).available < 0);
+  const under = visibleCats().filter(c => r.cats.get(c.id).need > 0);
+  const review = [...S.tx.values()].filter(t => t.review).length;
+  const upcoming = C.upcomingAuto(S, today, 7);
+  const chips = [];
+  if (over.length) chips.push(`<button class="chip bad" data-go="budget">⚠ ${over.length} enveloppe${over.length > 1 ? 's' : ''} dépassée${over.length > 1 ? 's' : ''} · ${dh(r.overspent)}</button>`);
+  if (under.length) chips.push(`<button class="chip warn" data-go="budget">● ${under.length} objectif${under.length > 1 ? 's' : ''} à financer · ${dh(r.underfunded)}</button>`);
+  if (review) chips.push(`<button class="chip info" data-go="tx">✎ ${review} opération${review > 1 ? 's' : ''} à valider</button>`);
+  if (chips.length) h += `<div class="alerts" style="margin-top:12px">${chips.join('')}</div>`;
+  h += `<div class="tiles" style="margin-top:14px">
+    <div class="tile"><div class="k">Revenus du mois</div><div class="v num">${dh(r.incomeThisMonth)}</div></div>
+    <div class="tile"><div class="k">Assigné</div><div class="v num">${dh(r.monthAssigned)}</div></div>
+    <div class="tile"><div class="k">Dépensé</div><div class="v num">${dh(r.monthSpent)}</div></div></div>`;
+  if (shared.length) h += `<div class="section-title"><h2>Enveloppes partagées</h2><span class="small faint">visibles par toute la famille</span></div><div class="envs">${shared.map(c => envelopeCard(c, r)).join('')}</div>`;
+  if (upcoming.length) h += `<div class="section-title"><h2>Prélèvements des 7 prochains jours</h2></div><div class="card">${upcoming.map(u => `<div class="kv"><span>${esc(u.name)} <span class="faint small">· ${u.inDays === 0 ? 'aujourd’hui' : u.inDays === 1 ? 'demain' : 'dans ' + u.inDays + ' j'}</span></span><b class="num">${dh(u.amt)}</b></div>`).join('')}</div>`;
+  h += `<div class="section-title"><h2>Activité récente</h2><span class="spacer"></span><button class="link small" data-go="tx">Tout voir</button></div>` + feed(6);
+  return h;
+}
+
+/* ---------- Budget ---------- */
+function viewBudget() {
+  const r = C.compute(S, cur), plan = C.fillPlan(S, cur);
+  const rtaCls = r.rta === 0 ? 'zero' : r.rta > 0 ? 'pos' : 'neg';
+  let h = `<div class="rta ${rtaCls}" style="padding:12px 16px;margin-bottom:12px"><div><div class="lbl">${r.rta === 0 ? '✓ Chaque dirham a un job' : r.rta > 0 ? 'À assigner' : '⚠ Trop assigné'}</div><div class="big num" style="font-size:1.6rem">${dh(r.rta)}</div></div><span class="spacer"></span>
+    <div class="row wrap">${plan.total > 0 ? `<button class="btn primary sm" data-act="fill">⚡ Remplir les objectifs · ${dh(plan.total)}</button>` : ''}
+    <button class="btn sm" data-act="copyprev">↺ Comme ${esc(monthName(C.addMonth(cur, -1)).split(' ')[0])}</button>
+    <button class="btn sm" data-act="newcat">＋ Catégorie</button></div></div>`;
+  h += `<div class="btable"><div class="bt-row h"><span>Catégorie</span><span class="r">Assigné</span><span class="r spent">Dépensé</span><span class="r">Disponible</span></div>`;
+  const groups = C.sorted(S.group);
+  for (const g of groups) {
+    const cs = C.sorted(S.cat).filter(c => c.group === g.id && !c.hidden); if (!cs.length) continue;
+    const tot = cs.reduce((a, c) => { const x = r.cats.get(c.id); a.as += x.assigned; a.sp += x.spent; a.av += x.available; return a; }, { as: 0, sp: 0, av: 0 });
+    h += `<div class="bt-row g"><span>${esc(g.name)}</span><span class="r num">${fmt(tot.as)}</span><span class="r num spent">${fmt(tot.sp)}</span><span class="r num">${fmt(tot.av)}</span></div>`;
+    for (const c of cs) {
+      const x = r.cats.get(c.id), t = targetProgress(c, x);
+      const hints = [targetHint(c), x.need > 0 ? `<span class="need">Manque ${dh(x.need)}</span>` : '', c.auto?.amt ? `🔁 le ${c.auto.day}` : '', c.shared ? '👥 partagée' : '', x.debt ? `Reste ${dh(x.debt.remaining)}` : ''].filter(Boolean);
+      h += `<div class="bt-row c"><button class="cname" data-cat="${c.id}"><b>${esc(c.name)}</b><span class="hint">${hints.map(s => `<span>${s}</span>`).join('')}</span>
+        ${t != null ? `<div class="gauge thin ${t < 1 ? 'warn' : ''}" style="margin-top:5px;max-width:220px"><i style="width:${Math.round(t * 100)}%"></i></div>` : ''}</button>
+        <input class="ain num" inputmode="decimal" data-assign="${c.id}" value="${x.assigned ? fmt(x.assigned) : ''}" placeholder="0" aria-label="Assigné à ${esc(c.name)}">
+        <span class="r num spent muted">${fmt(x.spent)}</span>
+        <button class="avail" data-move="${c.id}" aria-label="Déplacer de l’argent">${availPill(x)}</button></div>`;
+    }
+  }
+  const hidden = C.sorted(S.cat).filter(c => c.hidden);
+  h += `</div>`;
+  if (hidden.length) h += `<p class="small faint" style="margin-top:12px">Masquées : ${hidden.map(c => `<button class="link small" data-cat="${c.id}">${esc(c.name)}</button>`).join(', ')}</p>`;
+  h += `<p class="small faint" style="margin-top:12px">Astuce : tapez <b>500+200</b> dans une case pour additionner. Touchez un montant disponible pour déplacer de l’argent entre enveloppes.</p>`;
+  return h;
+}
+
+/* ---------- Opérations ---------- */
+function viewTx() {
+  const r = C.compute(S, cur);
+  let h = '';
+  if (isAdmin()) {
+    const accts = C.sorted(S.account).filter(a => !a.hidden);
+    h += `<div class="accts">${accts.map(a => `<button class="acct ${filt.acct === a.id ? 'on' : ''}" data-acct="${a.id}"><div class="k">${esc(a.name)}</div><div class="v num" style="${(r.balances.get(a.id) || 0) < 0 ? 'color:var(--bad)' : ''}">${dh(r.balances.get(a.id) || 0)}</div></button>`).join('')}
+      <button class="acct" data-act="newacct"><div class="k">Nouveau</div><div class="v">＋ Compte</div></button></div>`;
+    const rev = [...S.tx].map(([id, t]) => ({ id, ...t })).filter(t => t.review).sort((a, b) => b.date.localeCompare(a.date));
+    if (rev.length) h += `<div class="inbox"><div class="row"><h2>✎ À valider</h2><span class="small muted">ajoutées automatiquement (SMS, raccourci…)</span></div>${rev.map(t => `<div class="it"><div style="flex:2 1 180px;min-width:0"><b>${esc(t.payee)}</b> <span class="num" style="font-weight:700">${dh(t.amt)}</span><div class="tiny faint">${esc(dayName(t.date))} · ${esc(member(t.by).name)}</div></div><select class="field" data-revcat="${t.id}">${catOptions(t.cat, { income: true, none: true })}</select><button class="btn sm primary" data-approve="${t.id}">✓ Valider</button></div>`).join('')}</div>`;
+  }
+  h += `<div class="filters"><input class="field" id="fq" placeholder="🔍 Rechercher (tous les mois)" value="${esc(filt.q)}">
+    <select class="field" id="fcat"><option value="">Toutes catégories</option>${catOptions(filt.cat, { income: true })}</select>
+    ${MEMBERS.length > 1 ? `<select class="field" id="fby"><option value="">Tout le monde</option>${MEMBERS.map(m => `<option value="${m.id}" ${filt.by === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>` : ''}
+    ${filt.acct ? `<button class="btn sm" data-acct="${filt.acct}">✕ ${esc(acctName(filt.acct))}</button>` : ''}</div>`;
+  const q = C.norm(filt.q);
+  let txs = [...S.tx].map(([id, t]) => ({ id, ...t })).filter(t =>
+    (q ? (C.norm(t.payee) + ' ' + C.norm(t.memo) + ' ' + C.norm(catName(t.cat))).includes(q) : C.ymOf(t.date) === cur)
+    && (!filt.cat || t.cat === filt.cat) && (!filt.by || t.by === filt.by) && (!filt.acct || t.acct === filt.acct || t.to === filt.acct));
+  txs.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  const total = txs.filter(t => !t.to).reduce((s, t) => s + t.amt, 0);
+  h += `<div class="row small muted" style="margin:0 4px 4px"><span>${txs.length} opération${txs.length > 1 ? 's' : ''}${q ? '' : ' en ' + esc(monthName(cur))}</span><span class="spacer"></span><span class="num">Total ${dh(total)}</span></div>`;
+  if (!txs.length) return h + `<div class="card empty">Rien ici. Touchez <b>＋</b> pour ajouter une dépense.</div>`;
+  const lim = 150 + showAll * 300; let last = '';
+  h += txs.slice(0, lim).map(t => {
+    let s = '';
+    if (t.date !== last) { s += (last ? '</div>' : '') + `<div class="day">${esc(dayName(t.date))}</div><div class="txl">`; last = t.date; }
+    const sub = t.to ? `Virement ${esc(acctName(t.acct))} → ${esc(acctName(t.to))}` : `${esc(catName(t.cat))} · ${esc(acctName(t.acct))}${t.memo ? ' · ' + esc(t.memo) : ''}`;
+    return s + `<button class="tx" data-tx="${t.id}">${avatar(t.by)}<div class="main"><div class="p">${esc(t.payee || (t.to ? 'Virement' : catName(t.cat)))} ${t.auto ? '<span class="tag">🔁 auto</span>' : ''} ${t.review ? '<span class="tag warn">à valider</span>' : ''} ${!t.cat && !t.to ? '<span class="tag warn">sans catégorie</span>' : ''}</div><div class="s">${sub}</div></div><div class="a num ${t.amt > 0 && !t.to ? 'in' : ''}">${t.to ? '⇄ ' + dh(t.amt) : (t.amt > 0 ? '+' : '') + dh(t.amt)}</div></button>`;
+  }).join('') + '</div>';
+  if (txs.length > lim) h += `<div style="text-align:center;margin-top:12px"><button class="btn" data-act="more">Afficher plus</button></div>`;
+  return h;
+}
+
+/* ---------- Rapports ---------- */
+function viewReports() {
+  const r = C.compute(S, cur);
+  const spend = visibleCats().map(c => ({ c, v: r.cats.get(c.id).spent })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+  const max = spend[0]?.v || 1;
+  let h = `<div class="card"><div class="row"><h2>Où est parti l’argent en ${esc(monthName(cur))}</h2><span class="spacer"></span><b class="num">${dh(r.monthSpent)}</b></div><div style="margin-top:10px">`;
+  h += spend.length ? spend.map(x => `<div class="hbar" title="${esc(x.c.name)} : ${dh(x.v)}"><span class="n">${esc(x.c.name)}</span><span class="track"><i style="width:${(x.v / max * 100).toFixed(1)}%"></i></span><span class="num small">${dh(x.v)}</span></div>`).join('') : '<div class="empty small">Aucune dépense ce mois-ci.</div>';
+  h += `</div></div>`;
+  h += `<div class="card" style="margin-top:14px"><h2>6 derniers mois</h2><p class="small muted" style="margin:4px 0 10px">Ce que vous avez prévu (assigné) face à ce que vous avez réellement dépensé.</p>
+    <div class="legend"><span><i style="background:var(--series-1)"></i>Assigné</span><span><i style="background:var(--series-2)"></i>Dépensé</span></div><div class="chart" id="trend"></div></div>`;
+  if (MEMBERS.length > 1) {
+    const by = new Map(); for (const [, t] of S.tx) if (!t.to && t.amt < 0 && t.cat !== 'income' && C.ymOf(t.date) === cur) by.set(t.by, (by.get(t.by) || 0) - t.amt);
+    const arr = [...by].sort((a, b) => b[1] - a[1]), m2 = arr[0]?.[1] || 1;
+    h += `<div class="card" style="margin-top:14px"><h2>Qui a payé quoi ce mois-ci</h2><div style="margin-top:10px">${arr.map(([u, v]) => `<div class="hbar"><span class="n row" style="gap:6px">${avatar(u)} ${esc(member(u).name)}</span><span class="track"><i style="width:${(v / m2 * 100).toFixed(1)}%"></i></span><span class="num small">${dh(v)}</span></div>`).join('') || '<div class="empty small">—</div>'}</div></div>`;
+  }
+  const debts = visibleCats().filter(c => r.cats.get(c.id).debt);
+  if (debts.length) h += `<div class="card" style="margin-top:14px"><h2>Dettes</h2>${debts.map(c => { const d = r.cats.get(c.id).debt, p = c.debt.balance ? 1 - d.remaining / c.debt.balance : 0; return `<div style="margin-top:12px"><div class="row"><b>${esc(c.name)}</b><span class="spacer"></span><span class="num">reste <b>${dh(d.remaining)}</b></span></div><div class="gauge" style="margin:6px 0"><i style="width:${Math.round(p * 100)}%"></i></div><div class="small muted">${Math.round(p * 100)} % remboursé${d.end ? ` · fini vers <b>${esc(monthName(d.end))}</b> au rythme de ${dh(c.target.amt)}/mois` : ''}</div></div>`; }).join('')}</div>`;
+  return h;
+}
+function mountCharts() {
+  const el = $('#trend'); if (!el) return;
+  const months = Array.from({ length: 6 }, (_, i) => C.addMonth(cur, i - 5));
+  const data = months.map(m => { const r = C.compute(S, m); return { m, a: r.monthAssigned, s: r.monthSpent }; });
+  const W = Math.max(300, el.clientWidth || 640), H = 220, pl = 46, pb = 26, pt = 8, max = Math.max(1, ...data.flatMap(d => [d.a, d.s]));
+  const raw = max / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= raw), nice = Math.ceil(max / step) * step, nTicks = Math.round(nice / step);
+  const kLabel = v => v === 0 ? '0' : v >= 100000 ? (v / 100000).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + 'k' : fmt(v);
+  const y = v => pt + (H - pt - pb) * (1 - v / nice), cw = (W - pl) / data.length, bw = Math.min(22, cw / 3.2);
+  let g = '';
+  for (let i = 0; i <= nTicks; i++) { const v = step * i; g += `<line class="gridl" x1="${pl}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${pl - 8}" y="${y(v) + 4}" text-anchor="end">${kLabel(v)}</text>`; }
+  data.forEach((d, i) => {
+    const cx = pl + cw * i + cw / 2, bar = (v, x, col) => { const top = y(v), hgt = Math.max(0, H - pb - top), r = Math.min(4, hgt); return `<path d="M${x},${H - pb} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${H - pb} Z" fill="${col}"/>`; };
+    g += bar(d.a, cx - bw - 1, 'var(--series-1)') + bar(d.s, cx + 1, 'var(--series-2)');
+    g += `<text x="${cx}" y="${H - 8}" text-anchor="middle" style="${d.m === cur ? 'font-weight:700;fill:var(--ink)' : ''}">${esc(shortMonth(d.m))}</text>`;
+    g += `<rect x="${pl + cw * i}" y="0" width="${cw}" height="${H}" fill="transparent" data-i="${i}"/>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Assigné et dépensé, 6 derniers mois">${g}</svg>`;
+  const svg = el.querySelector('svg');
+  svg.addEventListener('pointermove', e => {
+    const i = e.target.dataset?.i; el.querySelector('.tip')?.remove(); if (i == null) return;
+    const d = data[i], rect = svg.getBoundingClientRect(), tip = document.createElement('div');
+    tip.className = 'tip'; tip.innerHTML = `<b style="text-transform:capitalize">${esc(monthName(d.m))}</b><br>Assigné ${dh(d.a)}<br>Dépensé ${dh(d.s)}`;
+    tip.style.left = ((pl + cw * i + cw / 2) / W * rect.width) + 'px'; tip.style.top = (y(Math.max(d.a, d.s)) / H * rect.height) + 'px'; el.append(tip);
+  });
+  svg.addEventListener('pointerleave', () => el.querySelector('.tip')?.remove());
+}
+
+/* ---------- Réglages ---------- */
+function viewSettings() {
+  let h = `<div class="card"><h2>Mon profil</h2>
+    <div class="setting"><span class="avatar" style="background:${esc(ME.color)}">${esc(ME.name[0])}</span><div class="t"><b>${esc(ME.name)}</b><span>@${esc(ME.username)} · ${isAdmin() ? 'administrateur' : 'membre'}</span></div><button class="btn sm" data-act="profile">Modifier</button></div>
+    <div class="setting"><div class="t"><b>Mot de passe</b><span>Changer le mot de passe déconnecte vos autres appareils.</span></div><button class="btn sm" data-act="password">Changer</button></div>
+    <div class="setting"><div class="t"><b>Installer sur le téléphone</b><span>Safari : Partager → « Sur l’écran d’accueil ». Chrome : menu → « Installer l’application ».</span></div></div>
+    <div class="setting"><div class="t"><b>Se déconnecter</b></div><button class="btn sm" data-act="logout">Déconnexion</button></div></div>`;
+  if (!isAdmin()) return h;
+  h += `<div class="card" style="margin-top:14px"><div class="row"><h2>Famille</h2><span class="spacer"></span><button class="btn sm primary" data-act="invite">＋ Inviter</button></div>
+    ${MEMBERS.map(m => `<div class="setting">${avatar(m.id, '')}<div class="t"><b>${esc(m.name)}</b><span>@${esc(m.username)} · ${m.role === 'admin' ? 'administrateur — voit et modifie tout' : 'membre — voit les enveloppes partagées et ajoute ses dépenses'}</span></div>
+    ${m.id !== ME.id ? `<button class="btn sm" data-role="${m.id}">${m.role === 'admin' ? 'Passer membre' : 'Passer admin'}</button><button class="btn sm danger" data-rmmember="${m.id}">Retirer</button>` : ''}</div>`).join('')}
+    <p class="small muted">Une enveloppe est visible par les membres quand l’option <b>« Partager avec la famille »</b> est activée dans la catégorie (onglet Budget → touchez son nom).</p></div>`;
+  h += `<div class="card" style="margin-top:14px"><div class="row"><h2>Catégories</h2><span class="spacer"></span><button class="btn sm" data-act="newgroup">＋ Groupe</button></div>
+    ${C.sorted(S.group).map((g, gi, ga) => `<div style="margin-top:12px"><div class="row"><b style="flex:1">${esc(g.name)}</b>
+      <button class="btn sm" data-gmove="${g.id}:-1" ${gi === 0 ? 'disabled' : ''} aria-label="Monter">↑</button><button class="btn sm" data-gmove="${g.id}:1" ${gi === ga.length - 1 ? 'disabled' : ''} aria-label="Descendre">↓</button>
+      <button class="btn sm" data-group="${g.id}">Renommer</button><button class="btn sm" data-newcatin="${g.id}">＋</button></div>
+      ${C.sorted(S.cat).filter(c => c.group === g.id).map((c, ci, ca) => `<div class="setting" style="padding:7px 0 7px 12px"><div class="t"><b style="font-weight:500">${esc(c.name)} ${c.hidden ? '<span class="tag">masquée</span>' : ''} ${c.shared ? '<span class="tag">👥</span>' : ''}</b></div>
+        <button class="btn sm" data-cmove="${c.id}:-1" ${ci === 0 ? 'disabled' : ''}>↑</button><button class="btn sm" data-cmove="${c.id}:1" ${ci === ca.length - 1 ? 'disabled' : ''}>↓</button><button class="btn sm" data-cat="${c.id}">Modifier</button></div>`).join('')}</div>`).join('')}</div>`;
+  h += `<div class="card" style="margin-top:14px"><h2>Automatisations</h2>
+    <div class="setting"><div class="t"><b>🔁 Prélèvements automatiques</b><span>Activez-les dans chaque catégorie : l’opération est créée toute seule le jour prévu.</span></div></div>
+    <div class="setting"><div class="t"><b>⚡ Remplir les objectifs</b><span>Un bouton sur l’accueil finance toutes les catégories dans l’ordre, jusqu’à 0 DH à assigner.</span></div></div>
+    <div class="setting"><div class="t"><b>🧠 Mémoire des bénéficiaires</b><span>« Marjane » → Courses : la catégorie est proposée toute seule.</span></div></div>
+    <div class="setting"><div class="t"><b>📱 Raccourcis iPhone, SMS de la banque, tableau du frigo</b><span>Créez une clé d’accès pour ajouter des dépenses sans ouvrir l’app, ou afficher les enveloppes sur le frigo.</span></div><button class="btn sm primary" data-act="newtoken">＋ Clé</button></div>
+    <div id="tokenList" class="small muted">${DEMO ? 'Les clés ne fonctionnent pas en démo.' : 'Chargement…'}</div></div>`;
+  h += `<div class="card" style="margin-top:14px"><h2>Données</h2>
+    ${DEMO ? '<p class="small muted">Export JSON / CSV et import de sauvegarde : disponibles dans la vraie app.</p>' : `<div class="setting"><div class="t"><b>Exporter</b><span>Sauvegarde complète (JSON) ou opérations (CSV pour Excel).</span></div><button class="btn sm" data-act="export">JSON</button><button class="btn sm" data-act="csv">CSV</button></div>
+    <div class="setting"><div class="t"><b>Importer une sauvegarde</b><span>Remplace toutes les données du budget.</span></div><label class="btn sm">Choisir…<input type="file" id="importFile" accept=".json,application/json" hidden></label></div>`}
+    ${DEMO ? `<div class="setting"><div class="t"><b>Réinitialiser la démo</b></div><button class="btn sm danger" data-act="resetdemo">Réinitialiser</button></div>` : ''}</div>`;
+  if (!DEMO) setTimeout(loadTokens, 0);
+  return h;
+}
+async function loadTokens() {
+  const el = $('#tokenList'); if (!el) return;
+  try {
+    const { tokens } = await B.tokens();
+    el.innerHTML = tokens.length ? tokens.map(t => `<div class="setting"><div class="t"><b>${esc(t.name)}</b><span>${t.scope === 'board' ? 'Lecture (tableau)' : 'Ajout rapide'} · ${esc(t.user)} · ${t.last_used ? 'utilisée le ' + new Date(t.last_used).toLocaleDateString('fr-FR') : 'jamais utilisée'}</span></div><button class="btn sm danger" data-rmtoken="${t.id}">Révoquer</button></div>`).join('') : 'Aucune clé pour l’instant.';
+  } catch (e) { el.textContent = e.message; }
+}
+
+/* ---------- sheets ---------- */
+function sheet(title, body, onMount) {
+  closeSheet();
+  const bg = document.createElement('div'); bg.className = 'sheet-bg';
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="grab"></div><h3>${title}<button class="x" data-close aria-label="Fermer">✕</button></h3>${body}</div>`;
+  bg.addEventListener('click', e => { if (e.target === bg || e.target.closest('[data-close]')) closeSheet(); });
+  $('#sheets').append(bg);
+  const s = bg.querySelector('.sheet'); onMount?.(s);
+  setTimeout(() => s.querySelector('[autofocus]')?.focus(), 60);
+  return s;
+}
+function closeSheet() { const had = $('#sheets').firstChild; $('#sheets').innerHTML = ''; if (had && dirty) { dirty = false; render(); } }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+function txSheet(id, preset = {}) {
+  const t = id ? S.tx.get(id) : null;
+  let type = t ? (t.to ? 'transfer' : t.amt > 0 ? 'in' : 'out') : preset.type || 'out';
+  const canEdit = !t || isAdmin() || t.by === ME.id || S.cat.get(t.cat)?.shared;
+  const recent = (() => { const n = new Map(); for (const [, x] of S.tx) if (x.cat && S.cat.has(x.cat) && !S.cat.get(x.cat).hidden) n.set(x.cat, (n.get(x.cat) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).map(([c]) => c); })();
+  const quick = (isAdmin() ? recent.slice(0, 6) : visibleCats().map(c => c.id)).filter(Boolean);
+  const payees = [...new Set([...S.tx.values()].map(x => x.payee).filter(Boolean))].slice(-200);
+  let catTouched = !!(t || preset.cat);
+  const s = sheet(t ? 'Modifier l’opération' : preset.cat ? `Dépense · ${esc(catName(preset.cat))}` : 'Nouvelle opération', `
+    <form id="txf">
+      ${isAdmin() ? `<div class="seg" id="ttype"><button type="button" data-t="out">Dépense</button><button type="button" data-t="in">Revenu</button><button type="button" data-t="transfer">Virement</button></div>` : ''}
+      <div class="amount-wrap"><input class="amount-in num" name="amt" inputmode="decimal" placeholder="0" autocomplete="off" value="${t ? fmt(Math.abs(t.amt)).replace(/ /g, '') : ''}" ${t ? '' : 'autofocus'} required><span>DH</span></div>
+      <div id="catwrap"><div class="catchips">${quick.map(c => `<button type="button" class="chip" data-qc="${c}">${esc(catName(c))}</button>`).join('')}</div>
+      <label class="f">Catégorie<select class="field" name="cat">${catOptions(t?.cat ?? preset.cat ?? '', { none: true })}</select></label></div>
+      <label class="f" style="margin-top:10px" id="payeewrap">Où / à qui ?<input class="field" name="payee" list="payees" placeholder="Marjane, Afriquia…" value="${esc(t?.payee || '')}" autocomplete="off"></label>
+      <datalist id="payees">${payees.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+      <div class="grid2" style="margin-top:10px">
+        <label class="f">Date<input class="field" type="date" name="date" value="${t?.date || C.todayISO()}" required></label>
+        <label class="f"><span id="acctLbl">Compte</span><select class="field" name="acct">${acctOptions(t?.acct || (isAdmin() ? C.firstAccount(S) : (C.sorted(S.account).find(a => a.type === 'cash')?.id || C.firstAccount(S))))}</select></label>
+      </div>
+      <label class="f hide" style="margin-top:10px" id="towrap">Vers le compte<select class="field" name="to">${acctOptions(t?.to || '')}</select></label>
+      <div class="grid2" style="margin-top:10px">
+        <label class="f">Note<input class="field" name="memo" value="${esc(t?.memo || '')}" placeholder="optionnel"></label>
+        ${isAdmin() && MEMBERS.length > 1 ? `<label class="f">Qui ?<select class="field" name="by">${MEMBERS.map(m => `<option value="${m.id}" ${(t?.by || ME.id) === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : ''}
+      </div>
+      <div class="err" id="txerr"></div>
+      <div class="foot">${t && canEdit ? `<button type="button" class="btn danger" id="txdel">Supprimer</button>` : ''}<button class="btn primary" type="submit" ${canEdit ? '' : 'disabled'}>${t ? 'Enregistrer' : 'Ajouter'}</button></div>
+    </form>`, s => {
+    const f = s.querySelector('#txf');
+    const setType = v => {
+      type = v; s.querySelectorAll('#ttype button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === v));
+      s.querySelector('#catwrap').classList.toggle('hide', v !== 'out');
+      s.querySelector('#towrap').classList.toggle('hide', v !== 'transfer');
+      s.querySelector('#acctLbl').textContent = v === 'transfer' ? 'Depuis le compte' : 'Compte';
+      f.payee.placeholder = v === 'in' ? 'Salaire, remboursement…' : 'Marjane, Afriquia…';
+    };
+    setType(type);
+    s.querySelectorAll('#ttype button').forEach(b => b.onclick = () => setType(b.dataset.t));
+    const markChips = () => s.querySelectorAll('[data-qc]').forEach(b => b.setAttribute('aria-pressed', b.dataset.qc === f.cat.value));
+    markChips();
+    s.querySelectorAll('[data-qc]').forEach(b => b.onclick = () => { f.cat.value = b.dataset.qc; catTouched = true; markChips(); });
+    f.cat.onchange = () => { catTouched = true; markChips(); };
+    f.payee.addEventListener('change', () => { if (catTouched || type !== 'out') return; const g = C.guessCategory(S, f.payee.value); if (g && [...f.cat.options].some(o => o.value === g)) { f.cat.value = g; markChips(); } });
+    s.querySelector('#txdel')?.addEventListener('click', () => { if (!confirm('Supprimer cette opération ?')) return; push([{ k: 'tx', id, d: null }]); closeSheet(); toast('Opération supprimée'); });
+    f.onsubmit = e => {
+      e.preventDefault();
+      const v = Math.abs(evalAmt(f.amt.value));
+      if (!v) return s.querySelector('#txerr').textContent = 'Indiquez un montant.';
+      if (type === 'transfer' && f.to.value === f.acct.value) return s.querySelector('#txerr').textContent = 'Choisissez deux comptes différents.';
+      const d = { date: f.date.value, acct: f.acct.value, payee: f.payee.value.trim(), memo: f.memo.value.trim(), by: f.by?.value || t?.by || ME.id };
+      if (type === 'out') Object.assign(d, { amt: -v, cat: f.cat.value || null });
+      if (type === 'in') Object.assign(d, { amt: v, cat: 'income' });
+      if (type === 'transfer') Object.assign(d, { amt: v, cat: null, to: f.to.value });
+      if (t?.auto) d.auto = 1;
+      push([{ k: 'tx', id: id || 't' + C.uid(), d }]);
+      closeSheet();
+      if (type === 'out' && d.cat) { const x = C.compute(S, C.ymOf(d.date)).cats.get(d.cat); toast(`${catName(d.cat)} : il reste ${dh(x.available)}`); }
+      else toast(t ? 'Enregistré' : 'Ajouté');
+    };
+  });
+}
+
+function catSheet(id, groupId) {
+  const c = id ? S.cat.get(id) : { name: '', group: groupId || C.sorted(S.group)[0]?.id, target: { type: 'monthly', amt: 0 }, shared: false };
+  const x = id ? C.compute(S, cur).cats.get(id) : null;
+  const t = c.target || { type: 'none', amt: 0 }, a = c.auto || null, others = MEMBERS.filter(m => m.id !== ME.id && m.role !== 'admin');
+  const ttype = t.amt || t.type === 'refill' ? t.type : 'none';
+  sheet(id ? esc(c.name) : 'Nouvelle catégorie', `
+    ${x ? `<div class="card" style="padding:10px 14px;margin-bottom:14px;box-shadow:none">
+      <div class="kv"><span>Report des mois précédents</span><b class="num">${dh(x.carry)}</b></div>
+      <div class="kv"><span>Assigné en ${esc(monthName(cur))}</span><b class="num">${dh(x.assigned)}</b></div>
+      <div class="kv"><span>Dépensé</span><b class="num">${dh(x.spent)}</b></div>
+      <div class="kv"><span>Disponible</span>${availPill(x)}</div>
+      ${x.debt ? `<div class="kv"><span>Reste à rembourser</span><b class="num">${dh(x.debt.remaining)}${x.debt.end ? ' · fin ' + esc(monthName(x.debt.end)) : ''}</b></div>` : ''}</div>` : ''}
+    <form id="cf">
+      <div class="grid2"><label class="f">Nom<input class="field" name="name" value="${esc(c.name)}" required ${id ? '' : 'autofocus'}></label>
+      <label class="f">Groupe<select class="field" name="group">${C.sorted(S.group).map(g => `<option value="${g.id}" ${g.id === c.group ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label></div>
+      <div class="setting"><div class="t"><b>👥 Partager avec la famille</b><span>${others.length ? esc(others.map(m => m.name).join(', ')) + ' verra ce qu’il reste et pourra y ajouter ses dépenses.' : 'Visible par les membres que vous inviterez.'}</span></div><label class="toggle"><input type="checkbox" name="shared" ${c.shared ? 'checked' : ''}><span></span></label></div>
+      <h2 style="margin:14px 0 8px">Objectif</h2>
+      <div class="seg" id="tt"><button type="button" data-v="none">Aucun</button><button type="button" data-v="monthly">Chaque mois</button><button type="button" data-v="refill">Remplir à</button><button type="button" data-v="date">Pour une date</button></div>
+      <p class="small muted" id="tthelp" style="margin:8px 2px"></p>
+      <div class="grid2" id="tfields"><label class="f">Montant<input class="field num" name="tamt" inputmode="decimal" value="${t.amt ? fmt(t.amt) : ''}" placeholder="0"></label>
+        <label class="f" id="tbywrap">Avant<input class="field" type="month" name="tby" value="${t.by || C.addMonth(cur, 6)}"></label></div>
+      <div class="setting"><div class="t"><b>💳 C’est un crédit / une dette</b><span>Suivez le reste à payer et la date de fin.</span></div><label class="toggle"><input type="checkbox" name="isdebt" ${c.debt ? 'checked' : ''}><span></span></label></div>
+      <label class="f ${c.debt ? '' : 'hide'}" id="debtwrap">Reste à payer aujourd’hui<input class="field num" name="debt" inputmode="decimal" value="${c.debt ? fmt(x?.debt?.remaining ?? c.debt.balance) : ''}" placeholder="ex. 9 600"></label>
+      <div class="setting"><div class="t"><b>🔁 Prélèvement automatique</b><span>L’opération est créée toute seule chaque mois.</span></div><label class="toggle"><input type="checkbox" name="isauto" ${a ? 'checked' : ''}><span></span></label></div>
+      <div id="autowrap" class="${a ? '' : 'hide'}">
+        <div class="grid2"><label class="f">Le jour<input class="field" type="number" min="1" max="31" name="aday" value="${a?.day || 1}"></label>
+        <label class="f">Montant<input class="field num" name="aamt" inputmode="decimal" value="${a?.amt ? fmt(a.amt) : ''}" placeholder="= objectif"></label></div>
+        <div class="grid2" style="margin-top:10px"><label class="f">Compte<select class="field" name="aacct">${acctOptions(a?.acct || C.firstAccount(S))}</select></label>
+        <label class="f">Libellé<input class="field" name="apayee" value="${esc(a?.payee || '')}" placeholder="${esc(c.name || 'ex. Maroc Telecom')}"></label></div>
+      </div>
+      <div class="err" id="cerr"></div>
+      <div class="foot">${id ? `<button type="button" class="btn" id="chide">${c.hidden ? 'Réafficher' : 'Masquer'}</button>` : ''}<button class="btn primary" type="submit">Enregistrer</button></div>
+      ${id ? `<div class="foot" style="margin-top:8px"><button type="button" class="btn" id="cmove">⇄ Déplacer de l’argent</button><button type="button" class="btn danger" id="cdel">Supprimer</button></div>` : ''}
+    </form>`, s => {
+    const f = s.querySelector('#cf'); let tv = ttype;
+    const help = { none: 'Pas d’objectif : assignez à la main.', monthly: 'Mettre de côté ce montant chaque mois (factures, abonnements, crédits).', refill: 'Avoir ce montant disponible chaque mois : on complète ce qui reste (courses, gasoil).', date: 'Atteindre ce montant avant la date (Aïd, vacances, rentrée) : le montant mensuel est calculé pour vous.' };
+    const setT = v => { tv = v; s.querySelectorAll('#tt button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); s.querySelector('#tthelp').textContent = help[v]; s.querySelector('#tfields').classList.toggle('hide', v === 'none'); s.querySelector('#tbywrap').classList.toggle('hide', v !== 'date'); };
+    setT(tv); s.querySelectorAll('#tt button').forEach(b => b.onclick = () => setT(b.dataset.v));
+    f.isdebt.onchange = () => s.querySelector('#debtwrap').classList.toggle('hide', !f.isdebt.checked);
+    f.isauto.onchange = () => s.querySelector('#autowrap').classList.toggle('hide', !f.isauto.checked);
+    f.onsubmit = e => {
+      e.preventDefault();
+      const tamt = evalAmt(f.tamt.value), aamt = evalAmt(f.aamt.value), debt = evalAmt(f.debt.value);
+      if ([tamt, aamt, debt].some(Number.isNaN)) return s.querySelector('#cerr').textContent = 'Montant invalide.';
+      const cid = id || 'c' + C.uid();
+      const d = { ...c, name: f.name.value.trim(), group: f.group.value, shared: f.shared.checked };
+      d.target = tv === 'none' ? { type: 'monthly', amt: 0 } : { type: tv, amt: Math.abs(tamt), ...(tv === 'date' ? { by: f.tby.value } : {}) };
+      if (!id) d.order = Math.max(-1, ...C.sorted(S.cat).filter(x => x.group === d.group).map(x => x.order ?? 0)) + 1;
+      if (f.isdebt.checked && debt) {
+        // store the balance as of the start of this month so "paid" is counted from here on
+        d.debt = c.debt && x?.debt?.remaining === Math.abs(debt) ? c.debt : { balance: Math.abs(debt) + (x ? Math.max(0, x.spent) : 0), from: cur };
+      } else delete d.debt;
+      if (f.isauto.checked) {
+        const amt = Math.abs(aamt) || d.target.amt; if (!amt) return s.querySelector('#cerr').textContent = 'Indiquez le montant du prélèvement.';
+        const day = Math.max(1, Math.min(31, Number(f.aday.value) || 1));
+        const same = c.auto && c.auto.day === day && c.auto.amt === amt;
+        d.auto = { day, amt, acct: f.aacct.value, payee: f.apayee.value.trim(), from: same ? c.auto.from : C.ymOf(C.todayISO()) };
+      } else delete d.auto;
+      push([{ k: 'cat', id: cid, d }]); closeSheet(); toast('Catégorie enregistrée');
+    };
+    s.querySelector('#chide')?.addEventListener('click', () => { push([{ k: 'cat', id, d: { ...c, hidden: !c.hidden } }]); closeSheet(); });
+    s.querySelector('#cmove')?.addEventListener('click', () => moveSheet(id));
+    s.querySelector('#cdel')?.addEventListener('click', () => {
+      const n = [...S.tx.values()].filter(t => t.cat === id).length;
+      if (n) return toast(`${n} opération(s) utilisent cette catégorie : masquez-la plutôt.`);
+      if (!confirm('Supprimer cette catégorie ?')) return;
+      push([{ k: 'cat', id, d: null }, ...[...S.assign].filter(([, a]) => a.cat === id).map(([aid]) => ({ k: 'assign', id: aid, d: null }))]); closeSheet();
+    });
+  });
+}
+
+function setAssign(cat, amt) { return { k: 'assign', id: C.assignId(cur, cat), d: { ym: cur, cat, amt } }; }
+function moveSheet(id) {
+  const r = C.compute(S, cur), x = r.cats.get(id), over = x.available < 0, fund = over || x.available === 0;
+  const others = visibleCats().filter(c => c.id !== id);
+  const opts = (filter) => others.filter(filter).map(c => `<option value="${c.id}">${esc(c.name)} · ${dh(r.cats.get(c.id).available)}</option>`).join('');
+  sheet(over ? `Couvrir ${esc(catName(id))}` : fund ? `Ajouter à ${esc(catName(id))}` : `Déplacer depuis ${esc(catName(id))}`, `
+    <p class="muted" style="margin-top:0">${over ? `Cette enveloppe est dépassée de <b>${dh(-x.available)}</b>. Prenez l’argent dans une autre enveloppe.` : `Disponible : <b>${dh(x.available)}</b>.`}</p>
+    <form id="mf"><div class="amount-wrap"><input class="amount-in num" name="amt" inputmode="decimal" value="${fmt(Math.abs(x.available)).replace(/ /g, '')}" autofocus><span>DH</span></div>
+    <label class="f">${fund ? 'Prendre dans' : 'Vers'}<select class="field" name="other">${fund ? `<option value="rta">À assigner · ${dh(r.rta)}</option>` + opts(c => r.cats.get(c.id).available > 0) : `<option value="rta">Remettre dans « À assigner »</option>` + opts(() => true)}</select></label>
+    <div class="foot"><button class="btn primary" type="submit">${over ? 'Couvrir' : fund ? 'Ajouter' : 'Déplacer'}</button></div></form>`, s => {
+    const f = s.querySelector('#mf');
+    f.onsubmit = e => {
+      e.preventDefault(); const v = Math.abs(evalAmt(f.amt.value)); if (!v) return;
+      const from = fund ? f.other.value : id, to = fund ? id : f.other.value;
+      const ops = [];
+      if (from !== 'rta') ops.push(setAssign(from, r.cats.get(from).assigned - v));
+      if (to !== 'rta') ops.push(setAssign(to, r.cats.get(to).assigned + v));
+      push(ops); closeSheet(); toast(`${dh(v)} déplacés`);
+    };
+  });
+}
+
+function fillSheet() {
+  const { plan, total, left } = C.fillPlan(S, cur);
+  if (!plan.length) return toast('Tous les objectifs sont déjà financés 🎉');
+  sheet('⚡ Remplir les objectifs', `<p class="muted" style="margin-top:0">On finance d’abord les dépassements, puis chaque objectif de haut en bas, jusqu’à épuisement de « À assigner ».</p>
+    <div class="card" style="box-shadow:none;padding:8px 14px">${plan.map(p => `<div class="kv"><span>${esc(p.name)}</span><b class="num">+ ${dh(p.add)}</b></div>`).join('')}</div>
+    <div class="kv" style="margin-top:8px"><span>Total</span><b class="num">${dh(total)}</b></div><div class="kv"><span>Restera à assigner</span><b class="num">${dh(left)}</b></div>
+    <div class="foot"><button class="btn primary" id="go">Assigner ${dh(total)}</button></div>`, s => {
+    s.querySelector('#go').onclick = () => { push(plan.map(p => setAssign(p.cat, p.newAssigned))); closeSheet(); toast('Objectifs financés ✓'); };
+  });
+}
+
+function acctSheet(id) {
+  const a = id ? S.account.get(id) : { name: '', type: 'bank' }, bal = id ? C.compute(S, cur).balances.get(id) || 0 : 0;
+  sheet(id ? esc(a.name) : 'Nouveau compte', `<form id="af">
+    <div class="grid2"><label class="f">Nom<input class="field" name="name" value="${esc(a.name)}" required autofocus></label>
+    <label class="f">Type<select class="field" name="type"><option value="bank">Compte bancaire</option><option value="cash" ${a.type === 'cash' ? 'selected' : ''}>Espèces</option><option value="card" ${a.type === 'card' ? 'selected' : ''}>Carte / autre</option></select></label></div>
+    <label class="f" style="margin-top:10px">${id ? `Solde réel aujourd’hui <span class="faint">(app : ${dh(bal)})</span>` : 'Solde actuel'}<input class="field num" name="bal" inputmode="decimal" placeholder="${id ? 'pour rapprocher avec la banque' : '0'}"></label>
+    <p class="small muted">${id ? 'Si le solde de la banque est différent, une opération d’ajustement est créée (elle passe par « À assigner »).' : 'Le solde de départ arrive dans « À assigner ».'}</p>
+    <div class="foot">${id ? `<button type="button" class="btn" id="ahide">${a.hidden ? 'Réafficher' : 'Masquer'}</button>` : ''}<button class="btn primary" type="submit">Enregistrer</button></div></form>`, s => {
+    const f = s.querySelector('#af');
+    f.onsubmit = e => {
+      e.preventDefault();
+      const aid = id || 'a' + C.uid(), ops = [{ k: 'account', id: aid, d: { ...a, name: f.name.value.trim(), type: f.type.value, order: a.order ?? S.account.size } }];
+      if (f.bal.value.trim()) {
+        const real = evalAmt(f.bal.value); if (Number.isNaN(real)) return;
+        const diff = real - bal;
+        if (diff) ops.push({ k: 'tx', id: 't' + C.uid(), d: { date: C.todayISO(), amt: diff, cat: 'income', acct: aid, payee: id ? 'Ajustement de rapprochement' : 'Solde initial', memo: '', by: ME.id } });
+      }
+      push(ops); closeSheet(); toast('Compte enregistré');
+    };
+    s.querySelector('#ahide')?.addEventListener('click', () => { push([{ k: 'account', id, d: { ...a, hidden: !a.hidden } }]); closeSheet(); });
+  });
+}
+
+function groupSheet(id) {
+  const g = id ? S.group.get(id) : { name: '' };
+  sheet(id ? 'Renommer le groupe' : 'Nouveau groupe', `<form id="gf"><label class="f">Nom<input class="field" name="name" value="${esc(g.name)}" required autofocus></label>
+    <div class="foot">${id ? '<button type="button" class="btn danger" id="gdel">Supprimer</button>' : ''}<button class="btn primary">Enregistrer</button></div></form>`, s => {
+    s.querySelector('#gf').onsubmit = e => { e.preventDefault(); push([{ k: 'group', id: id || 'g' + C.uid(), d: { ...g, name: e.target.name.value.trim(), order: g.order ?? S.group.size } }]); closeSheet(); };
+    s.querySelector('#gdel')?.addEventListener('click', () => { if ([...S.cat.values()].some(c => c.group === id)) return toast('Videz d’abord le groupe (déplacez ses catégories).'); push([{ k: 'group', id, d: null }]); closeSheet(); });
+  });
+}
+
+function inviteSheet() {
+  sheet('Inviter quelqu’un', `<form id="if"><label class="f">Prénom (affiché dans l’app)<input class="field" name="name" placeholder="Maman" required autofocus></label>
+    <div class="setting"><div class="t"><b>Accès complet (administrateur)</b><span>Sinon : voit uniquement les enveloppes partagées et ajoute ses dépenses.</span></div><label class="toggle"><input type="checkbox" name="admin"><span></span></label></div>
+    <div class="foot"><button class="btn primary">Créer l’invitation</button></div></form><div id="ires"></div>`, s => {
+    s.querySelector('#if').onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const { code } = await B.invite({ name: e.target.name.value.trim(), role: e.target.admin.checked ? 'admin' : 'member' });
+        const link = `${location.origin}${location.pathname}#invite=${code}`;
+        s.querySelector('#if').classList.add('hide');
+        s.querySelector('#ires').innerHTML = `<p>Envoyez ce lien (WhatsApp…) — valable 7 jours, une seule fois :</p><div class="bigcode">${code}</div><div class="code" style="margin-top:10px">${esc(link)}</div>
+          <div class="foot"><button class="btn primary" id="copy">Copier le lien</button>${navigator.share ? '<button class="btn" id="share">Partager…</button>' : ''}</div>`;
+        s.querySelector('#copy').onclick = () => navigator.clipboard?.writeText(link).then(() => toast('Lien copié'));
+        s.querySelector('#share')?.addEventListener('click', () => navigator.share({ title: 'Budget de la maison', text: 'Rejoins notre budget :', url: link }).catch(() => {}));
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function tokenSheet() {
+  sheet('Nouvelle clé d’accès', `<form id="kf">
+    <label class="f">Usage<select class="field" name="scope"><option value="quick">📱 Ajout rapide (Raccourci iPhone, SMS banque)</option><option value="board">🧊 Tableau du frigo (lecture seule)</option></select></label>
+    <div class="grid2" style="margin-top:10px"><label class="f">Nom<input class="field" name="name" placeholder="iPhone de Maman" required></label>
+    <label class="f">Agit au nom de<select class="field" name="user">${MEMBERS.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label></div>
+    <div class="foot"><button class="btn primary">Créer</button></div></form><div id="kres"></div>`, s => {
+    s.querySelector('#kf').onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      try {
+        const { token } = await B.token({ name: f.name.value.trim(), scope: f.scope.value, user: f.user.value });
+        const base = location.origin;
+        f.classList.add('hide');
+        s.querySelector('#kres').innerHTML = `<p><b>Copiez cette clé maintenant</b>, elle ne sera plus affichée :</p><div class="code">${esc(token)}</div>` + (f.scope.value === 'quick'
+          ? `<p class="small">Dans <b>Raccourcis</b> → action « Obtenir le contenu de l’URL » :</p><div class="code">POST ${esc(base)}/api/quick
+En-tête  Authorization: Bearer ${esc(token)}
+JSON     {"amount": "250", "payee": "Marjane"}
+   ou    {"text": "<texte du SMS de la banque>"}</div><p class="small muted">La réponse dit ce qu’il reste dans l’enveloppe (« Courses : il reste 1 240 DH »). Le guide complet est dans le README.</p>`
+          : `<p class="small">Le tableau du frigo lit :</p><div class="code">GET ${esc(base)}/api/board
+En-tête  Authorization: Bearer ${esc(token)}</div>`) + `<div class="foot"><button class="btn primary" id="kcopy">Copier la clé</button></div>`;
+        s.querySelector('#kcopy').onclick = () => navigator.clipboard?.writeText(token).then(() => toast('Clé copiée'));
+        loadTokens();
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function profileSheet() {
+  sheet('Mon profil', `<form id="pf"><label class="f">Prénom<input class="field" name="name" value="${esc(ME.name)}" required></label>
+    <label class="f" style="margin-top:10px">Couleur<input class="field" type="color" name="color" value="${esc(ME.color)}" style="height:46px;padding:4px"></label>
+    <div class="foot"><button class="btn primary">Enregistrer</button></div></form>`, s => {
+    s.querySelector('#pf').onsubmit = async e => { e.preventDefault(); try { await B.profile({ name: e.target.name.value, color: e.target.color.value }); closeSheet(); await pull(true); toast('Profil mis à jour'); } catch (err) { toast(err.message); } };
+  });
+}
+function passwordSheet() {
+  sheet('Changer le mot de passe', `<form id="pwf"><label class="f">Mot de passe actuel<input class="field" type="password" name="current" autocomplete="current-password" required></label>
+    <label class="f" style="margin-top:10px">Nouveau mot de passe (8+ caractères)<input class="field" type="password" name="next" minlength="8" autocomplete="new-password" required></label>
+    <div class="err" id="pwerr"></div><div class="foot"><button class="btn primary">Changer</button></div></form>`, s => {
+    s.querySelector('#pwf').onsubmit = async e => { e.preventDefault(); try { await B.password({ current: e.target.current.value, next: e.target.next.value }); closeSheet(); toast('Mot de passe changé'); } catch (err) { s.querySelector('#pwerr').textContent = err.message; } };
+  });
+}
+
+/* ---------- import / export ---------- */
+function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+function exportJSON() { download(`budget-${C.todayISO()}.json`, JSON.stringify({ app: 'budget-v2', exported: new Date().toISOString(), items: C.KINDS.flatMap(k => [...S[k]].map(([id, d]) => ({ k, id, d }))) }, null, 1), 'application/json'); }
+function exportCSV() {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['Date', 'Montant (DH)', 'Catégorie', 'Bénéficiaire', 'Compte', 'Vers', 'Note', 'Qui'].join(';')];
+  for (const [, t] of [...S.tx].sort((a, b) => a[1].date.localeCompare(b[1].date))) rows.push([t.date, (t.amt / 100).toFixed(2).replace('.', ','), q(t.to ? 'Virement' : catName(t.cat)), q(t.payee), q(acctName(t.acct)), q(t.to ? acctName(t.to) : ''), q(t.memo), q(member(t.by).name)].join(';'));
+  download(`operations-${C.todayISO()}.csv`, '﻿' + rows.join('\n'), 'text/csv');
+}
+async function importJSON(file) {
+  try {
+    const j = JSON.parse(await file.text()); if (!Array.isArray(j.items)) throw new Error();
+    if (!confirm(`Remplacer toutes les données par cette sauvegarde (${j.items.length} éléments) ?`)) return;
+    const keep = new Set(j.items.map(i => i.k + ':' + i.id));
+    const ops = C.KINDS.flatMap(k => [...S[k].keys()].filter(id => !keep.has(k + ':' + id)).map(id => ({ k, id, d: null })));
+    push([...ops, ...j.items.filter(i => C.KINDS.includes(i.k))]); toast('Sauvegarde importée');
+  } catch { toast('Fichier invalide'); }
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-tab],[data-go],[data-act],[data-cat],[data-move],[data-tx],[data-addcat],[data-acct],[data-approve],[data-role],[data-rmmember],[data-rmtoken],[data-gmove],[data-cmove],[data-group],[data-newcatin]');
+  if (!el || el.closest('.sheet')) return;
+  const d = el.dataset;
+  if (d.tab || d.go) { tab = d.tab || d.go; showAll = 0; render(); scrollTo(0, 0); return; }
+  if (d.cat) return catSheet(d.cat);
+  if (d.move) return moveSheet(d.move);
+  if (d.tx) return txSheet(d.tx);
+  if (d.addcat) return txSheet(null, { cat: d.addcat });
+  if (d.acct) { if (filt.acct === d.acct && el.classList.contains('on')) return acctSheet(d.acct); filt.acct = filt.acct === d.acct ? '' : d.acct; return render(); }
+  if (d.approve) { const t = S.tx.get(d.approve), sel = document.querySelector(`[data-revcat="${d.approve}"]`); const cat = sel?.value || null; if (!cat) return toast('Choisissez une catégorie'); const { review, ...rest } = t; push([{ k: 'tx', id: d.approve, d: { ...rest, cat, amt: cat === 'income' ? Math.abs(t.amt) : t.amt } }]); return toast('Validée ✓'); }
+  if (d.role) { const m = MEMBERS.find(x => x.id === d.role); return B.member({ id: m.id, role: m.role === 'admin' ? 'member' : 'admin' }).then(() => pull(true)).catch(err => toast(err.message)); }
+  if (d.rmmember) { if (!confirm('Retirer ce membre ? Ses opérations restent dans le budget.')) return; return B.member({ id: d.rmmember, remove: 1 }).then(() => pull(true)).catch(err => toast(err.message)); }
+  if (d.rmtoken) { if (!confirm('Révoquer cette clé ? Les raccourcis qui l’utilisent cesseront de fonctionner.')) return; return B.token({ remove: d.rmtoken }).then(loadTokens); }
+  if (d.group) return groupSheet(d.group);
+  if (d.newcatin) return catSheet(null, d.newcatin);
+  if (d.gmove || d.cmove) {
+    const [id, dir] = (d.gmove || d.cmove).split(':'), kind = d.gmove ? 'group' : 'cat';
+    const list = kind === 'group' ? C.sorted(S.group) : C.sorted(S.cat).filter(c => c.group === S.cat.get(id).group);
+    const i = list.findIndex(x => x.id === id), j = i + Number(dir); if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    return push(list.map((x, n) => { const { id: xid, ...rest } = x; return { k: kind, id: xid, d: { ...rest, order: n } }; }));
+  }
+  switch (d.act) {
+    case 'fill': return fillSheet();
+    case 'copyprev': {
+      const prev = C.addMonth(cur, -1), ops = visibleCats().map(c => ({ c, a: S.assign.get(C.assignId(prev, c.id))?.amt || 0 })).filter(x => x.a).map(x => setAssign(x.c.id, x.a));
+      if (!ops.length) return toast('Rien d’assigné le mois dernier'); if (!confirm(`Assigner comme en ${monthName(prev)} (${ops.length} catégories) ?`)) return; return push(ops);
+    }
+    case 'newcat': return catSheet(null);
+    case 'newgroup': return groupSheet(null);
+    case 'newacct': return acctSheet(null);
+    case 'invite': return inviteSheet();
+    case 'newtoken': return tokenSheet();
+    case 'profile': return profileSheet();
+    case 'password': return passwordSheet();
+    case 'logout': return (async () => { if (queue.length) await flush(); try { await B.logout(); } catch {} localStorage.removeItem(cacheKey()); location.reload(); })();
+    case 'export': return exportJSON();
+    case 'csv': return exportCSV();
+    case 'more': showAll++; return render();
+    case 'resetdemo': if (confirm('Réinitialiser les données de démo ?')) { Demo.reset(); pull(true); } return;
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.assign) {
+    const v = evalAmt(t.value);
+    if (Number.isNaN(v)) { toast('Montant invalide'); return render(); }
+    push([setAssign(t.dataset.assign, v)]);
+  }
+  if (t.id === 'fcat') { filt.cat = t.value; render(); }
+  if (t.id === 'fby') { filt.by = t.value; render(); }
+  if (t.id === 'importFile' && t.files[0]) importJSON(t.files[0]);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset?.assign) { e.preventDefault(); const all = [...document.querySelectorAll('[data-assign]')], i = all.indexOf(e.target); (all[i + 1] || e.target).focus(); e.target.blur?.(); } });
+let qT; document.addEventListener('input', e => { if (e.target.id === 'fq') { clearTimeout(qT); qT = setTimeout(() => { filt.q = e.target.value; render(); const q = $('#fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); } });
+document.addEventListener('focusin', e => { if (e.target.dataset?.assign) setTimeout(() => e.target.select(), 0); });
+$('#prevM').onclick = () => { cur = C.addMonth(cur, -1); render(); };
+$('#nextM').onclick = () => { cur = C.addMonth(cur, 1); render(); };
+$('#todayM').onclick = () => { cur = C.ymOf(C.todayISO()); render(); };
+$('#fab').onclick = () => txSheet(null);
+$('#addBtn').onclick = () => txSheet(null);
+$('#meBtn').onclick = () => { tab = 'settings'; render(); };
+$('#demoSwitch').onclick = async () => { Demo.switchUser(); await pull(true); toast(`Vous voyez l’app comme ${ME.name}`); };
+
+/* ---------- auth screens ---------- */
+function showAuth(mode, info = '') {
+  ME = null; $('#app').classList.add('hide'); const a = $('#auth'); a.classList.remove('hide');
+  const code = (location.hash.match(/invite=([A-Z0-9]+)/i) || [])[1] || '';
+  const T = { setup: ['Bienvenue 👋', 'Créez le compte administrateur avec le code de configuration (SETUP_TOKEN).', 'Créer mon compte'], login: ['Budget de la maison', 'Connectez-vous pour voir vos enveloppes.', 'Se connecter'], join: ['Rejoindre le budget', 'Choisissez votre identifiant et votre mot de passe.', 'Rejoindre'] }[mode];
+  a.innerHTML = `<div class="card"><img src="icon.svg" alt="" width="52" height="52"><h1>${T[0]}</h1><p class="muted" style="margin-top:0">${T[1]}</p>
+    <form id="af" class="stack">
+      ${mode === 'setup' ? `<label class="f">Code de configuration<input class="field" name="token" required autocomplete="off"></label><label class="f">Votre prénom<input class="field" name="name" placeholder="Papa" required></label>` : ''}
+      ${mode === 'join' ? `<label class="f">Code d’invitation<input class="field" name="code" value="${esc(code)}" required style="text-transform:uppercase;letter-spacing:.1em"></label>` : ''}
+      <label class="f">Identifiant<input class="field" name="username" autocomplete="username" autocapitalize="none" required></label>
+      <label class="f">Mot de passe<input class="field" type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" ${mode === 'login' ? '' : 'minlength="8"'} required></label>
+      <button class="btn primary block" type="submit">${T[2]}</button><div class="err" id="aerr">${esc(info)}</div>
+    </form>${mode === 'login' ? `<p class="small muted" style="margin-bottom:0">Invité(e) ? <button class="link" id="tojoin">J’ai un code d’invitation</button></p>` : mode === 'join' ? `<p class="small muted" style="margin-bottom:0"><button class="link" id="tologin">J’ai déjà un compte</button></p>` : ''}</div>`;
+  a.querySelector('#tojoin')?.addEventListener('click', () => showAuth('join'));
+  a.querySelector('#tologin')?.addEventListener('click', () => showAuth('login'));
+  a.querySelector('#af').onsubmit = async e => {
+    e.preventDefault(); const f = e.target, btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+    const el = n => f.elements.namedItem(n)?.value?.trim();
+    const body = { username: el('username').toLowerCase(), password: f.password.value, token: el('token'), name: el('name'), code: el('code') };
+    try { await B[mode](body); if (mode === 'join') history.replaceState(null, '', location.pathname); await start(); }
+    catch (err) { a.querySelector('#aerr').textContent = err.message; btn.disabled = false; }
+  };
+}
+async function start() {
+  let st;
+  try { st = await B.status(); }
+  catch { // offline: use the cached copy if we have one
+    const last = localStorage.getItem('budget-last-user');
+    if (last && loadCache(last)) { enterApp(); setSync('off'); return; }
+    return showAuth('login', 'Impossible de joindre le serveur.');
+  }
+  if (st.needsSetup) return showAuth('setup');
+  if (!st.user) return showAuth(/invite=/.test(location.hash) ? 'join' : 'login');
+  ME = st.user; try { localStorage.setItem('budget-last-user', ME.id); } catch {}
+  const cached = !DEMO && loadCache(ME.id);
+  if (cached) enterApp();
+  await pull(!cached);
+  enterApp(); flush();
+}
+function enterApp() { $('#auth').classList.add('hide'); $('#app').classList.remove('hide'); render(); }
+
+start();
+if (!DEMO && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+let rT; addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { if (tab === 'reports' && ME) mountCharts(); }, 150); });

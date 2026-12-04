@@ -1,0 +1,19 @@
+{
+  "name": "budget",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Budget de la maison — budget base zéro (méthode YNAB) à deux, sur Cloudflare Workers + D1",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "test": "node --test tests/core.test.mjs",
+    "check": "node scripts/check.mjs",
+    "e2e": "python3 tests/e2e.py",
+    "demo": "python3 tests/build-demo.py"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.169.0"
+  }
+}

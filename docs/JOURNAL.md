@@ -1,0 +1,50 @@
+# Journal de travail / Work log
+
+Newest entries at the bottom. One entry per work session: date, who (human or AI), what was
+done, decisions, what is left. Keep entries short and factual.
+
+---
+
+## 2026-09-25 — Claude with BSmile — v1 (not in this repo)
+
+First version, built in a chat: single-file PWA, then Cloudflare Pages + Pages Functions + D1,
+login with PBKDF2, `SETUP_TOKEN` for the first account, optimistic sync queue. Categories from
+the owner's YNAB. Superseded by v2 below (v1's code was never pushed to GitHub).
+
+## 2026-11-28 — Claude (Opus 5.5) with BSmile — v2: two people, envelopes, automations
+
+**Ask.** Replace YNAB; usable at home by BSmile and his wife; she must see how much is left for
+groceries etc.; automations; benchmark; simple, intuitive visuals.
+
+**Benchmark (summary).** YNAB (method, targets, loan payoff; YNAB Together shares the whole plan
+with edit access — no "envelope-only" view), Goodbudget (envelopes, inspired Maman's cards),
+Monarch / Honeydue (per-partner logins, shared vs private), Actual Budget (open-source zero-based,
+rollover both ways — same rule adopted). Gap: no bank sync for Moroccan banks → SMS automation.
+
+**Build.** Worker + static assets + D1; shared engine `public/core.js`; roles admin/member with
+server-side filtering; invites; targets (monthly / refill / by date); ⚡ fill targets; move money /
+cover overspending; accounts + reconciliation; debt tracker; auto-debits without cron; payee memory;
+review inbox; `/api/quick` (Shortcuts, bank SMS parser) and `/api/board` (frigo board) with hashed
+API keys; reports (spending by category, 6-month assigned vs spent, who paid, debts); pace-aware
+envelope status; PWA + offline queue; export JSON/CSV, import JSON. Demo artifact with fake data:
+https://claude.ai/artifact/N6Bd7Q6QWjfZyVpX8fPtrW
+
+**Verified.** E2E 24/24 locally (setup, targets, auto-debit, invite + join, member permissions
+403s, server filtering, SMS parsing, board API, review inbox, debt tracker). Screenshots at 390 px
+and 1280 px, light mode.
+
+## 2026-12-04 — Claude (Opus 5.5) with BSmile — GitHub + Cloudflare setup like frigo-board
+
+**Done.** Repo `BaSmile/budget` created by the owner; code pushed to `main`. Aligned with
+frigo-board: `wrangler.toml` (instead of `.jsonc`) with `keep_vars`, `workers_dev`, custom domain
+route; deploy via **Workers Builds** (import repo, deploy command `npx wrangler deploy`).
+To keep setup command-line free: D1 binding without `database_id` (automatic provisioning creates
+`budget-db` on first deploy) and the Worker now creates its tables itself (`ensureSchema()` runs
+`schema.sql`, bundled as text). Added `AGENTS.md`, `CLAUDE.md`, this journal, French README with
+the dashboard steps, engine unit tests (`npm test`, 9 tests), `npm run check` (syntax + dry-run
+bundle), `package-lock.json`, README screenshots in `docs/`.
+
+**Verified.** `npm test` 9/9, `npm run check` OK, e2e 24/24 on a brand-new local database (no manual schema step).
+
+**Left.** Owner: import in Workers Builds + `SETUP_TOKEN` secret, then create the admin account and
+invite Maman. Confirm D1 auto-provisioning and the custom domain in production.

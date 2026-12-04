@@ -1,0 +1,36 @@
+name = "budget"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+# Keeps variables you add in the Cloudflare dashboard when GitHub deploys.
+keep_vars = true
+
+# budget.nanoushouse.com — the DNS record and certificate are created automatically
+# because the nanoushouse.com zone is in the same Cloudflare account.
+routes = [{ pattern = "budget.nanoushouse.com", custom_domain = true }]
+
+# The app itself (public/) is served as static files; only /api/* runs the Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# D1 database. No database_id on purpose: the first deploy creates "budget-db"
+# automatically (Wrangler automatic provisioning) and later deploys reuse it.
+# The Worker creates its own tables on first use (schema.sql), so no command line is needed.
+[[d1_databases]]
+binding = "DB"
+database_name = "budget-db"
+
+# schema.sql is bundled into the Worker as text (see ensureSchema in src/worker.js).
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true
+
+[observability]
+enabled = true
+
+# Secrets: Cloudflare dashboard → Worker → Settings → Variables and Secrets
+# (type "Secret"). Never put them here.
+#   SETUP_TOKEN   one-time code that lets you create the first (admin) account

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f6f5e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Budget">
+<title>Budget de la maison</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="auth" class="auth hide"></div>
+
+<div id="app" class="hide">
+  <header class="top">
+    <div class="brand"><img src="icon.svg" alt=""><span id="hhName">Budget</span></div>
+    <span class="sync" id="sync" title="Synchronisé"></span>
+    <div class="month" id="monthbar">
+      <button id="prevM" aria-label="Mois précédent">‹</button>
+      <b id="monthLabel"></b>
+      <button id="nextM" aria-label="Mois suivant">›</button>
+    </div>
+    <button class="today-btn hide" id="todayM">Aujourd’hui</button>
+    <button class="demo-switch hide" id="demoSwitch"></button>
+    <button class="btn primary sm add-top" id="addBtn">＋ Opération</button>
+    <button class="avatar" id="meBtn" aria-label="Mon profil"></button>
+  </header>
+  <div class="layout">
+    <nav class="tabs" id="tabs"></nav>
+    <main id="view"></main>
+  </div>
+  <button class="fab" id="fab" aria-label="Ajouter une dépense">+</button>
+</div>
+
+<div id="sheets"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
