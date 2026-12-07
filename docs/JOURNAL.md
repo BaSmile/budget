@@ -48,3 +48,11 @@ bundle), `package-lock.json`, README screenshots in `docs/`.
 
 **Left.** Owner: import in Workers Builds + `SETUP_TOKEN` secret, then create the admin account and
 invite Maman. Confirm D1 auto-provisioning and the custom domain in production.
+
+## 2026-12-07 — Claude (Opus 5.5) with BSmile — keep it private, off nanoushouse.com
+
+**Ask.** Do not link the app to Nanou's House: it is only for the family.
+**Done.** Removed the `budget.nanoushouse.com` custom-domain route from `wrangler.toml`; the app is
+served only at `https://budget.bassim-raji.workers.dev`. README, AGENTS.md updated (rule recorded in Configuration + Decisions log).
+**Left.** If the custom domain was already created by an earlier deploy, remove it in the dashboard
+(Worker → Settings → Domains & Routes) — Wrangler does not delete it when the route leaves the config.

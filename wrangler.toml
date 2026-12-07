@@ -5,9 +5,8 @@ workers_dev = true
 # Keeps variables you add in the Cloudflare dashboard when GitHub deploys.
 keep_vars = true
 
-# budget.nanoushouse.com — the DNS record and certificate are created automatically
-# because the nanoushouse.com zone is in the same Cloudflare account.
-routes = [{ pattern = "budget.nanoushouse.com", custom_domain = true }]
+# Personal family app: served only at https://budget.bassim-raji.workers.dev
+# (no custom domain, on purpose — not linked to any business domain).
 
 # The app itself (public/) is served as static files; only /api/* runs the Worker.
 [assets]

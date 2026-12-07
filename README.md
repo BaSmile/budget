@@ -20,11 +20,11 @@ Démo sans serveur (fausses données) : https://claude.ai/artifact/N6Bd7Q6QWjfZy
 ```
  Téléphone de Papa ──┐
                      ├──►  Cloudflare Worker « budget »  ──►  Base D1 « budget-db »
- Téléphone de Maman ─┘     budget.nanoushouse.com              (enveloppes, opérations, comptes)
+ Téléphone de Maman ─┘     budget.bassim-raji.workers.dev      (enveloppes, opérations, comptes)
  Raccourci iPhone / SMS banque ──► /api/quick        Tableau du frigo ──► /api/board
 ```
 
-- **Une seule adresse :** `https://budget.nanoushouse.com`. Sur iPhone : Partager → « Sur l’écran d’accueil », et l’app s’ouvre comme une vraie application.
+- **Une seule adresse :** `https://budget.bassim-raji.workers.dev`. Sur iPhone : Partager → « Sur l’écran d’accueil », et l’app s’ouvre comme une vraie application.
 - **Les données sont dans Cloudflare D1** (une base SQLite). Elles se synchronisent toutes les 15 s entre les téléphones, et l’app marche aussi hors connexion.
 - **Gratuit :** tout tient dans l’offre gratuite de Cloudflare. Aucun abonnement.
 - **Chaque modification poussée sur GitHub est mise en ligne automatiquement**, comme pour frigo-board.
@@ -41,8 +41,9 @@ Démo sans serveur (fausses données) : https://claude.ai/artifact/N6Bd7Q6QWjfZy
 
 Au premier déploiement, Cloudflare :
 - crée tout seul la base de données **`budget-db`** ;
-- branche l’adresse **`budget.nanoushouse.com`**, avec le certificat (ton domaine est déjà chez Cloudflare) ;
-- donne aussi une adresse de secours : `https://budget.bassim-raji.workers.dev`.
+- donne l’adresse de l’app : **`https://budget.bassim-raji.workers.dev`**.
+
+L’app est **uniquement pour la famille** : elle n’est reliée à aucun autre site ni domaine.
 
 Les tables de la base se créent toutes seules à la première visite.
 
@@ -57,7 +58,7 @@ Ce code sert **uniquement** à créer le premier compte (le tien, administrateur
 
 ### 3. Créer ton compte
 
-Ouvre **https://budget.nanoushouse.com**, puis tape le code de configuration, ton prénom (« Papa »), ton identifiant et ton mot de passe (8 caractères minimum). Tes catégories sont déjà là : Découvert, Thermomix, Maison, Crèche, Courses, Gasoil, abonnements…
+Ouvre **https://budget.bassim-raji.workers.dev**, puis tape le code de configuration, ton prénom (« Papa »), ton identifiant et ton mot de passe (8 caractères minimum). Tes catégories sont déjà là : Découvert, Thermomix, Maison, Crèche, Courses, Gasoil, abonnements…
 
 ### 4. Inviter Maman
 
@@ -86,7 +87,7 @@ Ouvre **https://budget.nanoushouse.com**, puis tape le code de configuration, to
 1. *Demander une entrée* (Nombre) → « Combien ? »
 2. *Choisir dans le menu* → Courses / Gasoil / …
 3. *Obtenir le contenu de l’URL* :
-   - URL `https://budget.nanoushouse.com/api/quick`, méthode **POST**
+   - URL `https://budget.bassim-raji.workers.dev/api/quick`, méthode **POST**
    - En-tête `Authorization` = `Bearer bt_…` (ta clé)
    - Corps JSON : `amount` = *Entrée demandée*, `category` = *Élément du menu*
 4. *Afficher le résultat* → « Courses : il reste 1 240 DH ».
@@ -98,7 +99,7 @@ L’app lit le montant et le marchand, devine la catégorie (« MARJANE… » �
 
 ### 🧊 Tableau du frigo
 
-Crée une clé *Tableau du frigo* (lecture seule). Le Worker frigo-board peut alors lire `GET https://budget.nanoushouse.com/api/board` avec l’en-tête `Authorization: Bearer bt_…`. La réponse donne les enveloppes partagées, ce qu’il reste, et un montant par jour.
+Crée une clé *Tableau du frigo* (lecture seule). Le Worker frigo-board peut alors lire `GET https://budget.bassim-raji.workers.dev/api/board` avec l’en-tête `Authorization: Bearer bt_…`. La réponse donne les enveloppes partagées, ce qu’il reste, et un montant par jour.
 
 ---
 
@@ -121,6 +122,6 @@ C’est **le serveur** qui filtre : le téléphone de Maman ne reçoit jamais le
 ## Si ça coince
 
 - **Le déploiement échoue sur la base de données :** crée-la à la main dans **Storage & Databases → D1 → Create** avec le nom `budget-db`. Copie son ID, ajoute la ligne `database_id = "…"` sous `database_name` dans `wrangler.toml` (modifiable sur GitHub avec le crayon), puis valide. Cloudflare redéploie tout seul.
-- **`budget.nanoushouse.com` ne répond pas :** dans **budget → Settings → Domains & Routes**, vérifie que le domaine personnalisé est bien là. Sinon, ajoute-le avec **+ Add → Custom domain**. L’adresse `…workers.dev` marche en attendant.
+- **L’adresse ne répond pas :** dans **Workers & Pages → budget → Settings → Domains & Routes**, vérifie que **workers.dev** est activé.
 - **« Code de configuration incorrect » :** vérifie le secret `SETUP_TOKEN` (le nom exact, et le type Secret), puis réessaie après le redéploiement.
 - **Un téléphone garde l’ancienne version :** ferme l’app et rouvre-la. Si ça ne suffit pas, change `CACHE` dans `public/sw.js`.

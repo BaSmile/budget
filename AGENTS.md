@@ -92,7 +92,7 @@ Browsers / installed PWA ──► Cloudflare Worker "budget" (src/worker.js) �
 | `public/index.html`, `sw.js`, `manifest.webmanifest`, icons, `_headers` | Shell, PWA, security headers |
 | `src/worker.js` | API routes, auth, permissions, schema bootstrap |
 | `schema.sql` | D1 tables (idempotent) |
-| `wrangler.toml` | Worker, assets, D1 binding, custom domain `budget.nanoushouse.com` |
+| `wrangler.toml` | Worker, assets, D1 binding (served on workers.dev only) |
 | `tests/core.test.mjs` | Engine unit tests (`npm test`) |
 | `tests/e2e.py` | End-to-end test (Playwright, Python) against `wrangler dev` — 24 checks |
 | `tests/build-demo.py` | Builds `dist/demo.html` |
@@ -119,7 +119,9 @@ npx wrangler deploy      # manual deploy (normally: push to main)
 Secrets (Cloudflare dashboard only): `SETUP_TOKEN` (only needed until the first account exists).
 No other configuration. `keep_vars = true` so dashboard variables survive deploys.
 Repo `BaSmile/budget`. Deployed on Cloudflare Workers via Workers Builds (auto-deploy on push to
-`main`), same setup as `BaSmile/frigo-board`. Workers.dev fallback: `https://budget.bassim-raji.workers.dev`.
+`main`), same setup as `BaSmile/frigo-board`. App URL: `https://budget.bassim-raji.workers.dev`.
+**Private family app (owner's rule, 2026-12-07): never link it to Nanou's House or nanoushouse.com** —
+no custom domain on that zone, no shared branding, no links from the shop.
 
 Household defaults (seed, `seedItems()` in `core.js`), monthly amounts from the owner's YNAB:
 Découvert 5 000, Crédit Thermomix 800, Maison 5 817,31, Eau/Électricité 500, Fibre 315, Crèche 2 600,
@@ -138,7 +140,7 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 ## Next steps
 
 1. Owner: Workers Builds import + `SETUP_TOKEN`, create admin account, invite Maman, set the Courses amount.
-2. Confirm in production: D1 auto-created, `budget.nanoushouse.com` serves the app, auto-debits appear on their day.
+2. Confirm in production: D1 auto-created, `https://budget.bassim-raji.workers.dev` serves the app, auto-debits appear on their day.
 3. Owner: iPhone Shortcut for quick add / bank SMS automation (README). Collect real SMS samples from
    the owner's bank to harden `parseBankText` (add them as unit tests).
 4. Frigo board: show shared envelopes from `/api/board` (needs a `board` key stored as a secret in frigo-board).
@@ -158,4 +160,6 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 - **Rollover of negative balances** (Actual Budget style) instead of YNAB's "overspending reduces next
   month's RTA": simpler, keeps the invariant; the UI pushes to "Couvrir" overspending.
 - **No bank sync**: no aggregator covers Moroccan banks; bank SMS → iPhone Shortcut → `/api/quick` instead.
+- **workers.dev address, no custom domain** (2026-12-07): the owner wants the app kept for the family only,
+  not linked to his shop's domain. The first version used `budget.nanoushouse.com`; removed on 2026-12-07.
 - **Self-creating schema + auto-provisioned D1**: the owner deploys from the dashboard without a command line (Windows PC).
