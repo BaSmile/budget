@@ -1,6 +1,6 @@
 // Budget API — Cloudflare Worker + D1. Static files in /public are served by the assets binding.
 import { emptyState, compute, dueAutoTx, parseBankText, guessCategory, canSeeItem, seedItems, catsInOrder,
-         todayISO, ymOf, parseAmount, norm, upcomingAuto, KINDS, dh } from '../public/core.js';
+         todayISO, ymOf, parseAmount, norm, upcomingAuto, KINDS, dh, ownerOf, scopeState, seedPersonal } from '../public/core.js';
 import SCHEMA from '../schema.sql';
 
 const SESSION_DAYS = 60;
@@ -117,39 +117,58 @@ function cleanTx(d, me, prev) {
 async function applyOps(env, me, ops) {
   if (!Array.isArray(ops) || ops.length > 2000) bad('Requête invalide');
   const { S } = await loadState(env, me.hid);
-  const shared = cid => !!S.cat.get(cid)?.shared;
   const out = [];
   for (const o of ops) {
     if (!KINDS.includes(o.k) || !ID_RE.test(String(o.id))) bad('Élément invalide');
     let d = o.d;
-    if (d != null && (typeof d !== 'object' || JSON.stringify(d).length > 4000)) bad('Élément trop grand');
-    if (me.role !== 'admin') {
-      if (o.k !== 'tx') bad('Seul l’administrateur peut modifier le budget.', 403);
-      const prev = S.tx.get(o.id);
-      if (prev && prev.by !== me.id && !shared(prev.cat)) bad('Accès refusé', 403);
-      if (d && d.cat != null && !shared(d.cat)) bad('Cette enveloppe n’est pas partagée avec vous.', 403);
+    if (d != null && (typeof d !== 'object' || Array.isArray(d) || JSON.stringify(d).length > 4000)) bad('Élément trop grand');
+    const prev = S[o.k].get(o.id);
+    const scope = d ? ownerOf(d) : ownerOf(prev); // '' = family budget, userId = that person's private budget
+    // 1. A private budget is written by its owner only, and an item never moves between budgets.
+    if (prev && ownerOf(prev) !== scope) bad('Accès refusé', 403);
+    if (scope && scope !== me.id) bad('Accès refusé', 403);
+    // 2. Family budget: the admin does everything; a member only adds expenses to shared envelopes.
+    if (!scope && me.role !== 'admin') {
+      if (o.k !== 'tx') bad('Seul l’administrateur peut modifier le budget de la famille.', 403);
+      if (prev && prev.by !== me.id && !S.cat.get(prev.cat)?.shared) bad('Accès refusé', 403);
+      if (d && d.cat != null && !S.cat.get(d.cat)?.shared) bad('Cette enveloppe n’est pas partagée avec vous.', 403);
     }
-    if (o.k === 'tx' && d) d = cleanTx(d, me, S.tx.get(o.id));
+    // 3. References stay inside the same budget (no peeking at or spending from someone else's).
+    if (d) {
+      const same = (kind, id) => !id || !S[kind].has(id) || ownerOf(S[kind].get(id)) === scope;
+      if (o.k === 'cat' && !same('group', d.group)) bad('Groupe invalide');
+      if (o.k === 'assign' && !same('cat', d.cat)) bad('Catégorie invalide');
+      if (o.k === 'tx' && ((d.cat !== 'income' && !same('cat', d.cat)) || !same('account', d.acct) || !same('account', d.to))) bad('Catégorie ou compte invalide');
+    }
+    if (o.k === 'tx' && d) d = cleanTx(d, me, prev);
     if (o.k === 'assign' && d) d = { ym: String(d.ym).slice(0, 7), cat: String(d.cat), amt: Number.isInteger(d.amt) ? d.amt : bad('Montant invalide') };
+    if (d && scope) d = { ...d, owner: scope };
     out.push({ k: o.k, id: String(o.id), d: d ?? null });
-    if (o.k === 'tx') d ? S.tx.set(o.id, d) : S.tx.delete(o.id);
+    d ? S[o.k].set(o.id, d) : S[o.k].delete(o.id);
   }
   return writeItems(env, me.hid, me.id, out);
 }
 
+async function ensurePersonalBudget(env, me) { // members get a private budget with default categories, once
+  if (me.role === 'admin') return;
+  const flag = `p-${me.id}-seeded`;
+  if (await env.DB.prepare("SELECT 1 FROM items WHERE hid=? AND kind='settings' AND id=?").bind(me.hid, flag).first()) return;
+  await writeItems(env, me.hid, me.id, seedPersonal(me.id));
+}
+
 async function stateFor(env, me, since) {
+  await ensurePersonalBudget(env, me);
   await materialize(env, me.hid);
   const hh = await env.DB.prepare('SELECT rev, name FROM households WHERE id=?').bind(me.hid).first();
   const { results } = await env.DB.prepare('SELECT kind,id,data,del FROM items WHERE hid=? AND rev>?').bind(me.hid, since || 0).all();
   let items = results.map(r => ({ k: r.kind, id: r.id, d: r.del ? null : JSON.parse(r.data) }));
-  if (me.role !== 'admin') {
-    const cats = await env.DB.prepare("SELECT id,data,del FROM items WHERE hid=? AND kind='cat'").bind(me.hid).all();
-    const sharedIds = new Set(cats.results.filter(r => !r.del && JSON.parse(r.data).shared).map(r => r.id));
-    const isShared = id => sharedIds.has(id);
-    items = items.filter(i => i.d == null || canSeeItem(i.k, i.d, me, isShared));
-    // unshared envelopes disappear from the member's device
+  const cats = (await env.DB.prepare("SELECT id,data,del FROM items WHERE hid=? AND kind='cat'").bind(me.hid).all()).results
+    .map(r => ({ id: r.id, d: r.del ? null : JSON.parse(r.data) }));
+  const sharedIds = new Set(cats.filter(c => c.d && !c.d.owner && c.d.shared).map(c => c.id));
+  items = items.filter(i => i.d == null || canSeeItem(i.k, i.d, me, id => sharedIds.has(id)));
+  if (me.role !== 'admin') { // family envelopes that stopped being shared disappear from the member's device
     const present = new Set(items.filter(i => i.k === 'cat').map(i => i.id));
-    for (const r of cats.results) if (!sharedIds.has(r.id) && !present.has(r.id)) items.push({ k: 'cat', id: r.id, d: null });
+    for (const c of cats) if (c.d && !c.d.owner && !c.d.shared && !present.has(c.id)) items.push({ k: 'cat', id: c.id, d: null });
   }
   const members = (await env.DB.prepare('SELECT id,name,role,color,username FROM users WHERE hid=? ORDER BY created_at').bind(me.hid).all()).results;
   return { rev: hh.rev, full: !since, items, me: publicUser(me), members, household: hh.name };
@@ -215,18 +234,25 @@ async function api(req, env, path) {
     } else if (body.text) { const p = parseBankText(body.text); if (p) amt = p.amt; }
     if (body.text && !payee) payee = parseBankText(body.text)?.payee || '';
     if (amt == null || !Number.isFinite(amt) || !amt) bad('Montant introuvable');
+    // Where can this person put it? Their private budget (if they have one) first, then the family budget.
+    const mine = me.role === 'admin' ? '' : me.id;
+    const P = scopeState(S, mine), F = scopeState(S, '');
+    const famOk = c => me.role === 'admin' || !!c?.shared;
+    const byName = (state, n, ok = () => true) => [...state.cat].find(([, c]) => !c.hidden && norm(c.name) === n && ok(c))?.[0] || null;
     let cat = null;
-    if (body.category) { const n = norm(body.category); cat = [...S.cat].find(([, c]) => norm(c.name) === n)?.[0] || null; }
+    if (body.category) { const n = norm(body.category); cat = byName(P, n) || (mine ? byName(F, n, famOk) : null); }
     if (amt > 0 && !cat) cat = 'income';
-    cat ||= guessCategory(S, payee);
-    if (me.role !== 'admin' && cat && cat !== 'income' && !S.cat.get(cat)?.shared) cat = null;
+    if (!cat) { const g = guessCategory(scopeState(S, mine), payee) || (mine ? guessCategory(F, payee) : null); if (g && (P.cat.has(g) || famOk(F.cat.get(g)))) cat = g; }
+    const scope = cat && cat !== 'income' && F.cat.has(cat) && mine ? '' : mine;
+    const SC = scope ? P : F;
     let acct = '';
-    if (body.account) { const n = norm(body.account); acct = [...S.account].find(([, a]) => norm(a.name) === n)?.[0] || ''; }
-    acct ||= [...S.account].sort((a, b) => (a[1].order ?? 0) - (b[1].order ?? 0))[0]?.[0] || '';
+    if (body.account) { const n = norm(body.account); acct = [...SC.account].find(([, a]) => norm(a.name) === n)?.[0] || ''; }
+    acct ||= [...SC.account].filter(([, a]) => !a.hidden).sort((a, b) => (a[1].order ?? 0) - (b[1].order ?? 0))[0]?.[0] || '';
     const id = 't' + randHex(6);
     const d = { date: body.date || todayISO(), amt, acct, cat, payee: payee || 'Sans libellé', memo: String(body.memo || body.text || '').slice(0, 200), review: 1 };
+    if (scope) d.owner = scope;
     await applyOps(env, me, [{ k: 'tx', id, d }]);
-    const r = compute(S, ymOf(d.date)), c = cat && r.cats.get(cat);
+    const r = compute(SC, ymOf(d.date)), c = cat && r.cats.get(cat);
     const left = c ? c.available + amt : null;
     return json({ ok: true, id, amount: amt / 100, category: cat ? (S.cat.get(cat)?.name || 'Revenu') : 'À catégoriser',
       message: c ? `${S.cat.get(cat).name} : il reste ${dh(left).replace(/\u00a0/g, ' ')}` : 'Ajouté — à catégoriser dans l’app' });
@@ -235,7 +261,7 @@ async function api(req, env, path) {
   if (path === 'board' && method === 'GET') {
     const me = await tokenUser(req, env, 'board');
     await materialize(env, me.hid);
-    const { S } = await loadState(env, me.hid);
+    const S = scopeState((await loadState(env, me.hid)).S, ''); // family budget only, never a private one
     const ym = ymOf(todayISO()), r = compute(S, ym);
     const isAdmin = me.role === 'admin';
     const envelopes = catsInOrder(S).filter(c => !c.hidden && (c.shared || (isAdmin && new URL(req.url).searchParams.get('all'))))

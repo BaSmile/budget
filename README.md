@@ -3,11 +3,11 @@
 > Pour une IA ou un développeur qui reprend le projet : lire d’abord [`AGENTS.md`](AGENTS.md) et [`docs/JOURNAL.md`](docs/JOURNAL.md).
 
 Un budget **base zéro** (la méthode YNAB : chaque dirham a un job), fait pour deux.
-**Papa** gère tout le budget. **Maman** voit seulement les enveloppes partagées (Courses, Gasoil…) : ce qu’il reste, combien par jour, et elle ajoute une dépense en deux gestes.
+**Papa** gère le budget de la famille. **Maman** a **son propre budget, privé** : ses comptes, ses revenus, ses catégories, qu’elle renomme, ajoute ou supprime comme elle veut. Personne d’autre ne le voit, pas même l’administrateur. En plus, elle voit les enveloppes partagées de la famille (Courses, Gasoil…) : ce qu’il reste, combien par jour, et elle y ajoute une dépense en deux gestes.
 
-| Accueil (Papa) | Vue de Maman | Ajouter une dépense |
-|---|---|---|
-| ![Accueil](docs/accueil.png) | ![Maman](docs/maman.png) | ![Ajout](docs/ajout.png) |
+| Accueil (Papa) | Accueil de Maman | Le budget privé de Maman | Ajouter une dépense |
+|---|---|---|---|
+| ![Accueil](docs/accueil.png) | ![Maman](docs/maman.png) | ![Budget de Maman](docs/maman-budget.png) | ![Ajout](docs/ajout.png) |
 
 | Budget | Rapports |
 |---|---|
@@ -64,6 +64,8 @@ Ouvre **https://budget.bassim-raji.workers.dev**, puis tape le code de configura
 
 **Réglages → Famille → ＋ Inviter** → « Maman » → **Copier le lien**, puis envoie-le sur WhatsApp. Le lien marche 7 jours, une seule fois. Elle choisit elle-même son identifiant et son mot de passe.
 
+À sa première connexion, elle trouve son budget privé déjà prêt, avec des catégories de départ (Restaurants & cafés, Transport, Téléphone, Vêtements, Soins & bien-être, Loisirs, Cadeaux, Imprévus, Projets) et deux comptes (« Mon compte », « Mes espèces »). Elle les change dans **Réglages → Mes catégories** ou **Mon budget → touche une catégorie**. Si elle supprime une catégorie déjà utilisée, l’app lui demande où ranger ses opérations.
+
 ### 5. Le premier mois
 
 1. **Opérations → ＋ Compte** : crée tes vrais comptes avec leur solde du jour. L’argent arrive dans « À assigner ».
@@ -107,12 +109,12 @@ Crée une clé *Tableau du frigo* (lecture seule). Le Worker frigo-board peut al
 
 | | Papa (administrateur) | Maman (membre) |
 |---|---|---|
-| Accueil | À assigner, alertes, enveloppes, prélèvements à venir | Grandes cartes : ce qu’il reste, DH/jour, ＋ dépense |
-| Budget, objectifs | ✓ | — |
-| Opérations | Toutes, comptes, « À valider » | Les siennes et celles des enveloppes partagées |
-| Rapports | ✓ | — |
+| Budget de la famille | Tout : À assigner, catégories, objectifs, comptes, rapports | Seulement les enveloppes partagées : ce qu’il reste, + dépense |
+| Budget privé de Maman | **Rien** (ni catégories, ni montants, ni opérations) | Tout : ses comptes, ses revenus, À assigner, ses catégories, ses rapports |
+| Ajouter une dépense | Dans le budget de la famille | Dans son budget, ou dans une enveloppe partagée (payée alors depuis un compte de la famille, ex. Espèces) |
 
-C’est **le serveur** qui filtre : le téléphone de Maman ne reçoit jamais les catégories privées ni le salaire. Tu peux la passer administratrice à tout moment (Réglages → Famille).
+C’est **le serveur** qui filtre : le téléphone de Papa ne reçoit jamais le budget de Maman, et celui de Maman ne reçoit jamais les catégories privées de la famille ni le salaire.
+À savoir : les données sont rangées dans la base Cloudflare de ton compte. L’app ne te les montre pas, mais quelqu’un qui ouvre la base directement dans Cloudflare pourrait les lire.
 
 ## Sauvegardes
 

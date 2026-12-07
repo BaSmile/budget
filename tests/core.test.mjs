@@ -85,3 +85,24 @@ test('members only see shared envelopes and their own entries', () => {
   assert.equal(C.canSeeItem('tx', { cat: 'c-house', by: 'u2' }, me, shared), true);
   assert.equal(C.canSeeItem('assign', { cat: 'c-house' }, me, shared), false);
 });
+
+test('private budgets: owner only, even for the admin', () => {
+  const admin = { id: 'u1', role: 'admin' }, wife = { id: 'u2', role: 'member' }, none = () => false;
+  const priv = { name: 'Vêtements', owner: 'u2' };
+  assert.equal(C.canSeeItem('cat', priv, wife, none), true);
+  assert.equal(C.canSeeItem('cat', priv, admin, none), false);
+  assert.equal(C.canSeeItem('tx', { amt: -100, cat: 'x', owner: 'u2', by: 'u2' }, admin, none), false);
+});
+
+test('each budget computes on its own', () => {
+  const S = state([...base(), ...C.seedPersonal('u2'),
+    tx('fam', { date: '2026-12-01', amt: 2000000, cat: 'income' }),
+    tx('her', { date: '2026-12-01', amt: 500000, cat: 'income', acct: 'p-u2-compte', owner: 'u2' }),
+    { k: 'assign', id: '2026-12|p-u2-vet', d: { ym: '2026-12', cat: 'p-u2-vet', amt: 100000, owner: 'u2' } }]);
+  assert.equal(C.compute(C.scopeState(S, ''), '2026-12').rta, 2000000);
+  const mine = C.compute(C.scopeState(S, 'u2'), '2026-12');
+  assert.equal(mine.rta, 400000);
+  assert.equal(mine.cats.get('p-u2-vet').available, 100000);
+  assert.equal(mine.cats.has('c-house'), false);
+  assert.ok(C.seedPersonal('u2').every(i => i.d.owner === 'u2'));
+});

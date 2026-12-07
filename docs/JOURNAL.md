@@ -56,3 +56,27 @@ invite Maman. Confirm D1 auto-provisioning and the custom domain in production.
 served only at `https://budget.bassim-raji.workers.dev`. README, AGENTS.md updated (rule recorded in Configuration + Decisions log).
 **Left.** If the custom domain was already created by an earlier deploy, remove it in the dashboard
 (Worker → Settings → Domains & Routes) — Wrangler does not delete it when the route leaves the config.
+
+## 2026-12-07 — Claude (Opus 5.5) with BSmile — live; a private budget for Maman
+
+**Status.** Owner deployed via Workers Builds; app live at `https://budget.bassim-raji.workers.dev`
+(`/api/status` → `needsSetup: false`), so D1 automatic provisioning worked in Workers Builds.
+
+**Ask.** His wife does not use the same categories: she must be able to change / delete them,
+starting from defaults. Owner's choices (asked): **her own full budget** (own accounts, income,
+Ready to Assign, categories) + the shared family envelopes; **fully private** (admin sees nothing).
+
+**Done.** `owner` field = budget scope (`scopeState`, `ownerOf`, `seedPersonal` in `core.js`);
+`canSeeItem` checks owner first (admin included); `applyOps` rewritten with budget rules
+(owner-only writes, no moving items between budgets, references stay in-budget); members' private
+budget seeded on first sync; quick-add picks the right budget and account; board reads the family
+budget only. UI: everyone gets Accueil / (Mon) Budget / Opérations / Rapports / Réglages; a member's
+home shows the family envelopes first, then "Mon budget"; the transaction sheet switches to a family
+account when a family envelope is chosen; deleting a used category asks where to move its
+transactions; "Réglages → Mes catégories". Demo: Maman has a sample private budget. SW cache bumped.
+
+**Verified.** Unit 11/11, e2e 40/40 on a fresh DB (16 new checks: seeding, rename/delete, private
+income, cross-budget account refused, admin can neither read nor write her items, her RTA, delete +
+move, member quick-add key, board excludes private data), `npm run check` OK.
+
+**Left.** Owner invites Maman; confirm her first login in production.

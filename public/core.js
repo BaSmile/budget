@@ -34,6 +34,16 @@ export const KINDS = ['group', 'cat', 'account', 'assign', 'tx', 'settings'];
 export const emptyState = () => Object.fromEntries(KINDS.map(k => [k, new Map()]));
 export const sorted = map => [...map.entries()].map(([id, d]) => ({ id, ...d })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.name).localeCompare(b.name));
 export const assignId = (ym, cat) => `${ym}|${cat}`;
+
+/* Budgets ("scopes"): items without `owner` form the family budget (run by the admin, with
+   shared envelopes). Items with `owner: <userId>` form that person's private budget: their own
+   accounts, income, Ready to Assign and categories. Nobody else ever receives them, admin included. */
+export const ownerOf = d => (d && d.owner) || '';
+export function scopeState(S, owner = '') {
+  const out = emptyState();
+  for (const k of KINDS) for (const [id, d] of S[k]) if (ownerOf(d) === owner) out[k].set(id, d);
+  return out;
+}
 export const norm = s => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 /* ---------- the zero-based engine ----------
@@ -145,7 +155,9 @@ export function dueAutoTx(S, today = todayISO(), knownIds = null) {
       if (m === cur && day > dd) break;
       const id = `auto-${cid}-${m}`;
       if (knownIds ? knownIds.has(id) : S.tx.has(id)) continue;
-      out.push({ id, d: { date: `${m}-${String(day).padStart(2, '0')}`, amt: -Math.abs(a.amt), cat: cid, acct: a.acct || firstAccount(S), payee: a.payee || c.name, memo: 'Prélèvement automatique', auto: 1, by: 'auto' } });
+      const d = { date: `${m}-${String(day).padStart(2, '0')}`, amt: -Math.abs(a.amt), cat: cid, acct: a.acct || firstAccount(scopeState(S, ownerOf(c))), payee: a.payee || c.name, memo: 'Prélèvement automatique', auto: 1, by: 'auto' };
+      if (c.owner) d.owner = c.owner;
+      out.push({ id, d });
     }
   }
   return out;
@@ -196,6 +208,7 @@ export function parseBankText(text) {
 /* What a household member is allowed to see. Admins see everything; members see shared
    envelopes, their transactions and their own entries.                                 */
 export function canSeeItem(kind, d, me, isSharedCat) {
+  if (d.owner) return d.owner === me.id; // a private budget is seen by its owner only
   if (me.role === 'admin') return true;
   if (kind === 'group' || kind === 'account' || kind === 'settings') return true;
   if (kind === 'cat') return !!d.shared;
@@ -221,6 +234,24 @@ export function seedItems() {
   items.push({ k: 'account', id: 'a-main', d: { name: 'Compte courant', type: 'bank', order: 0 } });
   items.push({ k: 'account', id: 'a-cash', d: { name: 'Espèces', type: 'cash', order: 1 } });
   items.push({ k: 'settings', id: 'main', d: { name: 'Budget de la maison' } });
+  return items;
+}
+
+/* Starting private budget for a household member (they rename / delete freely). */
+export function seedPersonal(uid) {
+  const p = `p-${uid}-`, items = [];
+  const G = [
+    ['quot', 'Quotidien', [['resto', 'Restaurants & cafés', 0], ['transport', 'Transport', 0], ['tel', 'Téléphone', 0]]],
+    ['moi', 'Pour moi', [['vet', 'Vêtements', 0], ['soins', 'Soins & bien-être', 0], ['loisirs', 'Loisirs', 0], ['cadeaux', 'Cadeaux', 0]]],
+    ['epargne', 'Épargne', [['imprevus', 'Imprévus', 0], ['projets', 'Projets', 0]]],
+  ];
+  G.forEach(([g, gname, cats], gi) => {
+    items.push({ k: 'group', id: p + g, d: { name: gname, order: gi, owner: uid } });
+    cats.forEach(([c, name, amt], ci) => items.push({ k: 'cat', id: p + c, d: { group: p + g, name, order: ci, owner: uid, target: { type: 'monthly', amt } } }));
+  });
+  items.push({ k: 'account', id: p + 'compte', d: { name: 'Mon compte', type: 'bank', order: 0, owner: uid } });
+  items.push({ k: 'account', id: p + 'cash', d: { name: 'Mes espèces', type: 'cash', order: 1, owner: uid } });
+  items.push({ k: 'settings', id: p + 'seeded', d: { seeded: 1, owner: uid } });
   return items;
 }
 

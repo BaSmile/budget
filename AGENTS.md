@@ -26,9 +26,13 @@ A **zero-based budget** (YNAB method: every dirham gets a job) for a household o
 - **Admin (Papa / BSmile)**: full budget — "À assigner" (Ready to Assign), categories in groups,
   monthly assignments, targets, moving money, accounts + reconciliation, transactions, reports,
   household settings.
-- **Member (Maman)**: sees only **shared envelopes** (`cat.shared = true`) as big cards (left,
-  ≈ DH/day, pace status) and adds expenses into them. Sees her own transactions and those of
-  shared envelopes. Never receives private categories, assignments of private categories, or income.
+- **Member (Maman)**: has her **own private budget** (items with `owner: <her user id>`: groups,
+  categories, accounts, income, assignments, transactions, her own Ready to Assign) that she fully
+  manages — rename / add / delete categories; seeded once with defaults (`seedPersonal()`).
+  **Nobody else receives it, the admin included** (owner's choice, 2026-12-07: "fully private").
+  She also sees the family's **shared envelopes** (`cat.shared = true`, no owner) as big cards
+  (left, ≈ DH/day, pace status) and adds expenses into them (paid from a family account). She never
+  receives private family categories, their assignments, or family income.
 - **Automations**: auto-debits per category, "⚡ Remplir les objectifs" (one-tap funding),
   payee memory (payee → last category), pace-aware envelope status, review inbox for anything added
   through the API, quick-add API for iPhone Shortcuts / bank SMS, read-only board API for the
@@ -52,6 +56,15 @@ Browsers / installed PWA ──► Cloudflare Worker "budget" (src/worker.js) �
   - Invariant: **cash in accounts = Ready to Assign + Σ available** (tested).
   - Targets (`targetNeed`): `monthly` (set aside X), `refill` (have X available), `date` (X by month `by`).
   - `fillPlan`: covers overspending first, then each target in group/category order until RTA = 0.
+- **Budgets (scopes)**: items without `owner` = family budget; `owner: userId` = that person's
+  private budget. `scopeState(S, owner)` filters a state to one budget; every `compute()` /
+  `fillPlan()` runs on one budget (client: `P()` = the budget this user manages, `F()` = family).
+  Server rules (`applyOps`): an item never changes budget; only the owner writes a private item;
+  references (cat→group, assign→cat, tx→cat/acct/to) must stay in the same budget; in the family
+  budget a member may only add/edit expenses in shared envelopes. A transaction whose category
+  moves it to the other budget is re-created there (`saveTxOps` in `app.js`). `/api/board` only
+  ever reads the family budget. Members get their private budget on first `/api/state`
+  (`ensurePersonalBudget`, flag item `settings/p-<uid>-seeded`).
 - **Storage**: every object is one JSON row in `items (hid, kind, id, data, del, rev, by)`.
   Kinds: `group`, `cat`, `account`, `assign` (id `YYYY-MM|catId`), `tx`, `settings`.
   Each write batch bumps `households.rev` inside one D1 batch (transaction). Devices pull
@@ -94,7 +107,7 @@ Browsers / installed PWA ──► Cloudflare Worker "budget" (src/worker.js) �
 | `schema.sql` | D1 tables (idempotent) |
 | `wrangler.toml` | Worker, assets, D1 binding (served on workers.dev only) |
 | `tests/core.test.mjs` | Engine unit tests (`npm test`) |
-| `tests/e2e.py` | End-to-end test (Playwright, Python) against `wrangler dev` — 24 checks |
+| `tests/e2e.py` | End-to-end test (Playwright, Python) against `wrangler dev` — 40 checks (incl. private-budget rules) |
 | `tests/build-demo.py` | Builds `dist/demo.html` |
 | `scripts/check.mjs` | `npm run check`: syntax check + `wrangler deploy --dry-run` bundle |
 | `docs/*.png` | README screenshots (from the demo build) |
@@ -131,16 +144,14 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 
 ## Current status (update me)
 
-- 2026-12-04 — Code on GitHub (`BaSmile/budget`, branch `main`). **Not deployed yet**: the owner
-  must import the repo in Workers Builds and add the `SETUP_TOKEN` secret (README steps 1–2).
-  Verified locally: unit tests 9/9, e2e 24/24 on a fresh database (tables self-created),
-  `wrangler deploy --dry-run` OK. Automatic D1 provisioning inside Workers Builds and the custom
-  domain route are **not verified in production yet**.
+- 2026-12-07 — **Live** at `https://budget.bassim-raji.workers.dev` (Workers Builds, D1 auto-provisioned,
+  admin account created by the owner; `/api/status` → `needsSetup: false`). Same day: private budget
+  per member added (unit 11/11, e2e 40/40 locally). Not yet confirmed: Maman's first login in production.
 
 ## Next steps
 
-1. Owner: Workers Builds import + `SETUP_TOKEN`, create admin account, invite Maman, set the Courses amount.
-2. Confirm in production: D1 auto-created, `https://budget.bassim-raji.workers.dev` serves the app, auto-debits appear on their day.
+1. Owner: invite Maman, set the Courses amount; she adjusts her own categories and accounts.
+2. Confirm in production: her private budget appears on first login; auto-debits appear on their day.
 3. Owner: iPhone Shortcut for quick add / bank SMS automation (README). Collect real SMS samples from
    the owner's bank to harden `parseBankText` (add them as unit tests).
 4. Frigo board: show shared envelopes from `/api/board` (needs a `board` key stored as a secret in frigo-board).
@@ -157,6 +168,8 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 - **Generic `items` table + client-side engine**: tiny API surface, instant UI, offline queue; the
   same `core.js` runs server-side for permissions, auto-debits, quick-add and the board.
 - **Server-side filtering for members**: privacy is enforced by the Worker, not just hidden in the UI.
+- **Private budget per member, invisible to the admin** (2026-12-07): the owner chose "her own full budget"
+  and "fully private" over (a) personal envelopes funded from the family budget and (b) making her admin.
 - **Rollover of negative balances** (Actual Budget style) instead of YNAB's "overspending reduces next
   month's RTA": simpler, keeps the invariant; the UI pushes to "Couvrir" overspending.
 - **No bank sync**: no aggregator covers Moroccan banks; bank SMS → iPhone Shortcut → `/api/quick` instead.

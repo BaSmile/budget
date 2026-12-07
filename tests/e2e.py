@@ -46,15 +46,40 @@ with sync_playwright() as p:
     pm.goto(BASE+'/#invite='+code); pm.wait_for_selector('#af [name=code]')
     pm.fill('[name=username]','maman'); pm.fill('[name=password]','motdepasse2'); pm.click('#af button[type=submit]'); pm.wait_for_selector('#app:not(.hide)'); pm.wait_for_timeout(900)
     v=pm.inner_text('#view'); ok('Courses' in v and 'Gasoil' in v and 'Maison' not in v and 'Crèche' not in v, 'member sees only the shared envelopes')
-    ok(pm.inner_text('#tabs').split()==['Accueil','Mes','dépenses','Réglages'], 'member gets the simple 3-tab app')
+    ok('Mon budget' in pm.inner_text('#tabs') and 'Restaurants' not in v, 'member gets her own budget tab; home shows family envelopes first')
     pm.screenshot(path='/tmp/e2e-maman-home.png')
     pm.click('[data-addcat=c-courses]'); pm.fill('[name=amt]','230'); pm.fill('[name=payee]','Marjane'); pm.click('#txf button[type=submit]'); pm.wait_for_timeout(1200)
     ok('il reste 2 770' in pm.inner_text('.toast'), 'member adds an expense and sees what is left: '+pm.inner_text('.toast'))
     s,r=api(pm,'ops',{'ops':[{'k':'assign','id':'x|c-courses','d':{'ym':'2026-11','cat':'c-courses','amt':999}}]}); ok(s==403,'member cannot change assignments (%s)'%s)
     s,r=api(pm,'ops',{'ops':[{'k':'tx','id':'hack1','d':{'date':'2026-11-28','amt':-100,'cat':'c-house','acct':'a-main'}}]}); ok(s==403,'member cannot spend from a private envelope (%s)'%s)
-    s,r=api(pm,'state'); kinds={i['k'] for i in r['items']}; cats=[i['d']['name'] for i in r['items'] if i['k']=='cat' and i['d']]
+    s,r=api(pm,'state'); kinds={i['k'] for i in r['items']}; cats=[i['d']['name'] for i in r['items'] if i['k']=='cat' and i['d'] and not i['d'].get('owner')]
+    mine=[i for i in r['items'] if i['d'] and i['d'].get('owner')]; mid=r['me']['id']
+    ok(any(i['k']=='cat' and i['d']['name']=='Restaurants & cafés' for i in mine) and all(i['d']['owner']==mid for i in mine), 'member gets a private budget with default categories (%d items)'%len(mine))
     ok(sorted(cats)==['Courses','Gasoil'], 'server only sends shared categories to the member: %s'%cats)
     ok(not any(i['k']=='tx' and i['d'] and i['d'].get('payee')=='Salaire' for i in r['items']), 'member does not receive the salary transaction')
+    # ---- private budget: rules enforced by the server
+    pc=f'p-{mid}-'
+    s,r=api(pm,'ops',{'ops':[{'k':'cat','id':pc+'resto','d':{'group':pc+'quot','name':'Restos','order':0,'owner':mid,'target':{'type':'monthly','amt':50000}}}]}); ok(s==200,'member renames her own category (%s)'%s)
+    s,r=api(pm,'ops',{'ops':[{'k':'cat','id':pc+'tel','d':None}]}); ok(s==200,'member deletes her own category')
+    s,r=api(pm,'ops',{'ops':[{'k':'tx','id':'pinc','d':{'date':'2026-12-01','amt':400000,'cat':'income','acct':pc+'compte','owner':mid}},{'k':'assign','id':'2026-12|'+pc+'resto','d':{'ym':'2026-12','cat':pc+'resto','amt':50000,'owner':mid}}]})
+    ok(s==200,'member records her own income and assigns it')
+    s,r=api(pm,'ops',{'ops':[{'k':'tx','id':'px','d':{'date':'2026-12-02','amt':-100,'cat':pc+'resto','acct':'a-main','owner':mid}}]}); ok(s==400,'a private expense cannot use a family account (%s)'%s)
+    s,r=api(pm,'ops',{'ops':[{'k':'cat','id':'evil','d':{'group':'g-home','name':'x','owner':'someone-else'}}]}); ok(s==403,'member cannot write into another budget')
+    s,r=api(pa,'ops',{'ops':[{'k':'cat','id':pc+'resto','d':{'group':pc+'quot','name':'hack'}}]}); ok(s==403,'admin cannot take over her category (%s)'%s)
+    s,r=api(pa,'ops',{'ops':[{'k':'cat','id':pc+'loisirs','d':None}]}); ok(s==403,'admin cannot delete her category')
+    s,r=api(pa,'state'); ok(not any(i['d'] and i['d'].get('owner') for i in r['items']) and 'Restos' not in json.dumps(r), 'admin never receives her private budget')
+    pm.reload(); pm.wait_for_selector('#app:not(.hide)'); pm.wait_for_timeout(900)
+    ok('À assigner' in pm.inner_text('#view') and '3 500' in pm.inner_text('.rta'), 'her home shows her own Ready to Assign: '+pm.inner_text('.rta').split(chr(10))[1])
+    pm.click('[data-tab=budget]'); pm.wait_for_timeout(300); bv=pm.inner_text('#view')
+    ok('Restos' in bv and 'Téléphone' not in bv and 'Crèche' not in bv, 'her Budget tab shows only her categories')
+    # UI: add a private expense, then delete the category that holds it and move it
+    pm.click('#fab'); pm.fill('[name=amt]','80'); pm.fill('[name=payee]','Café'); pm.select_option('#txf [name=cat]', pc+'resto'); pm.wait_for_timeout(200)
+    ok(pm.eval_on_selector('#txf [name=acct]','e=>e.value')==pc+'compte', 'private category picks her own account')
+    pm.click('#txf button[type=submit]'); pm.wait_for_timeout(1000)
+    pm.click('[data-tab=settings]'); pm.click(f'[data-cat="{pc}resto"] >> nth=0'); pm.click('#cdel'); pm.wait_for_selector('#cdeltarget')
+    pm.select_option('#cdeltarget', pc+'loisirs'); pm.click('#cdelgo'); pm.wait_for_timeout(1200)
+    s,r=api(pm,'state'); txs=[i['d'] for i in r['items'] if i['k']=='tx' and i['d'] and i['d'].get('payee')=='Café']
+    ok(txs and txs[0]['cat']==pc+'loisirs' and not any(i['id']==pc+'resto' and i['d'] for i in r['items']), 'deleting a used category moves its transactions')
     # admin sees Maman's expense after a sync
     pa.click('[data-tab=home]'); pa.evaluate("document.dispatchEvent(new Event('visibilitychange'))"); pa.wait_for_timeout(1500)
     ok('Marjane' in pa.inner_text('#view'), 'admin sees the member expense after sync')
@@ -79,6 +104,11 @@ with sync_playwright() as p:
     pa.screenshot(path='/tmp/e2e-admin-tx.png', full_page=True)
     pa.click('[data-tab=reports]'); pa.wait_for_timeout(300); ok('Crédit Thermomix' in pa.inner_text('#view'),'debt tracker shows Thermomix')
     # wrong password rate limit sanity
+    # a quick-add key in Maman's name lands in her private budget when the category is hers
+    s,r=api(pa,'tokens',{'name':'iPhone Maman','scope':'quick','user':mid}); tm=r['token']
+    s,r=http('POST','/api/quick',{'amount':'45','payee':'Starbucks','category':'Loisirs'},tm); ok(s==200 and r['category']=='Loisirs','member quick-add goes to her budget: %s'%r.get('message'))
+    s,r=http('POST','/api/quick',{'amount':'120','payee':'BIM','category':'Courses'},tm); ok(s==200 and r['category']=='Courses','member quick-add to a shared envelope still works')
+    s,r=http('GET','/api/board',None,tb); ok(all(e['name'] in ('Courses','Gasoil') for e in r['envelopes']), 'board never shows private categories')
     s,r=http('POST','/api/login',{'username':'maman','password':'nope'}); ok(s==401,'wrong password rejected')
     print('ERRORS:', [e for e in errs if e.startswith('js')] or 'none'); b.close()
 print('FAILED:' if errs else 'ALL PASSED', [e for e in errs if not e.startswith('js')])
