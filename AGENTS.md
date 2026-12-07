@@ -33,6 +33,11 @@ A **zero-based budget** (YNAB method: every dirham gets a job) for a household o
   She also sees the family's **shared envelopes** (`cat.shared = true`, no owner) as big cards
   (left, ≈ DH/day, pace status) and adds expenses into them (paid from a family account). She never
   receives private family categories, their assignments, or family income.
+- **Voyages (trips)**: a separate pot per trip, outside the monthly budgets — name, start/end,
+  money planned (`budget`), currency + optional rate to DH, `members` (shared by default, can be
+  private). Either person can create one. Expenses (`texp`) by category, who paid, and an option
+  "réparti sur tout le voyage" (hotel, flights). Shows today's left, tomorrow's per-day amount,
+  day by day, and a summary (average/day, most expensive day, by category, by person).
 - **Automations**: auto-debits per category, "⚡ Remplir les objectifs" (one-tap funding),
   payee memory (payee → last category), pace-aware envelope status, review inbox for anything added
   through the API, quick-add API for iPhone Shortcuts / bank SMS, read-only board API for the
@@ -65,8 +70,16 @@ Browsers / installed PWA ──► Cloudflare Worker "budget" (src/worker.js) �
   moves it to the other budget is re-created there (`saveTxOps` in `app.js`). `/api/board` only
   ever reads the family budget. Members get their private budget on first `/api/state`
   (`ensurePersonalBudget`, flag item `settings/p-<uid>-seeded`).
+- **Trips** (`trip`, `texp` kinds): outside the budget scopes, no `owner`. Visibility = `trip.members`
+  (server `canSeeItem` with a `tripMembers` lookup; non-members get tombstones so an unshared trip
+  disappears). `checkTripOp` in `worker.js` validates: only members write a trip or its expenses;
+  members are household users and always include the writer; `amt` > 0 integer centimes of the trip
+  currency. Maths in `core.js → tripSummary()`: pool = budget − spread expenses (`whole` or dated
+  outside the trip); lived days get an **adjusted daily budget** `(pool − spent before) / days left`
+  (Trail Wallet's "adjusted budget"); all future days share `(pool − spent so far) / future days`
+  evenly (= "Demain"). Trips never touch the monthly budgets (no link to categories/accounts).
 - **Storage**: every object is one JSON row in `items (hid, kind, id, data, del, rev, by)`.
-  Kinds: `group`, `cat`, `account`, `assign` (id `YYYY-MM|catId`), `tx`, `settings`.
+  Kinds: `group`, `cat`, `account`, `assign` (id `YYYY-MM|catId`), `tx`, `settings`, `trip`, `texp`.
   Each write batch bumps `households.rev` inside one D1 batch (transaction). Devices pull
   `GET /api/state?since=<rev>` every 15 s / on focus and write `POST /api/ops` with `{k, id, d}`
   (`d: null` = soft delete). Last write wins per item.
@@ -100,14 +113,14 @@ Browsers / installed PWA ──► Cloudflare Worker "budget" (src/worker.js) �
 | Path | Role |
 |---|---|
 | `public/core.js` | Budget engine, dates/money helpers, targets, fill plan, auto-debits, SMS parser, visibility rules, seed categories |
-| `public/app.js` | The whole UI (vanilla JS module): views Accueil / Budget / Opérations / Rapports / Réglages, sheets, sync queue, demo backend |
+| `public/app.js` | The whole UI (vanilla JS module): views Accueil / Budget / Opérations / Voyages / Rapports / Réglages, sheets, sync queue, demo backend |
 | `public/app.css` | Styles (CSS variables, light/dark) |
 | `public/index.html`, `sw.js`, `manifest.webmanifest`, icons, `_headers` | Shell, PWA, security headers |
 | `src/worker.js` | API routes, auth, permissions, schema bootstrap |
 | `schema.sql` | D1 tables (idempotent) |
 | `wrangler.toml` | Worker, assets, D1 binding (served on workers.dev only) |
 | `tests/core.test.mjs` | Engine unit tests (`npm test`) |
-| `tests/e2e.py` | End-to-end test (Playwright, Python) against `wrangler dev` — 40 checks (incl. private-budget rules) |
+| `tests/e2e.py` | End-to-end test (Playwright, Python) against `wrangler dev` — 51 checks (incl. private-budget and trip-sharing rules) |
 | `tests/build-demo.py` | Builds `dist/demo.html` |
 | `scripts/check.mjs` | `npm run check`: syntax check + `wrangler deploy --dry-run` bundle |
 | `docs/*.png` | README screenshots (from the demo build) |
@@ -147,6 +160,8 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 - 2026-12-07 — **Live** at `https://budget.bassim-raji.workers.dev` (Workers Builds, D1 auto-provisioned,
   admin account created by the owner; `/api/status` → `needsSetup: false`). Same day: private budget
   per member added (unit 11/11, e2e 40/40 locally). Not yet confirmed: Maman's first login in production.
+- 2026-12-07 (later) — **Voyages** added: shared/private trips with adjusted daily budget
+  (unit 12/12, e2e 51/51 locally). Not yet used in production.
 
 ## Next steps
 
@@ -157,6 +172,9 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 4. Frigo board: show shared envelopes from `/api/board` (needs a `board` key stored as a secret in frigo-board).
 5. Ideas discussed, not built: weekly WhatsApp/Telegram digest (Cron Trigger), YNAB CSV import of
    history, split transactions.
+6. Trips, possible next: live exchange rates, expenses in a second currency, "who owes whom"
+   (not needed while the couple shares money), link a trip to a "Vacances" savings category
+   (fund the trip from the monthly budget), photos on expenses.
 
 ## Decisions log (why things are the way they are)
 
@@ -170,6 +188,11 @@ Téléphone 555,28, Claude 250, YouTube 110, Google 99, Spotify 60, Glovo 20, Au
 - **Server-side filtering for members**: privacy is enforced by the Worker, not just hidden in the UI.
 - **Private budget per member, invisible to the admin** (2026-12-07): the owner chose "her own full budget"
   and "fully private" over (a) personal envelopes funded from the family budget and (b) making her admin.
+- **Trips separate from the monthly budget** (2026-12-07): the owner asked for "money used differently"
+  per trip — a pot with its own cash and currency, shared by default. Benchmark: TravelSpend /
+  Costari (remaining daily budget, shared trips, multi-currency), Trail Wallet (adjusted daily
+  budget, spread costs over days), Tricount / Splitwise (who paid; "who owes whom" skipped for a
+  couple). Manual exchange rate instead of a rates API: no extra service, works offline.
 - **Rollover of negative balances** (Actual Budget style) instead of YNAB's "overspending reduces next
   month's RTA": simpler, keeps the invariant; the UI pushes to "Couvrir" overspending.
 - **No bank sync**: no aggregator covers Moroccan banks; bank SMS → iPhone Shortcut → `/api/quick` instead.

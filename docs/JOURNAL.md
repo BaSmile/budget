@@ -80,3 +80,26 @@ income, cross-budget account refused, admin can neither read nor write her items
 move, member quick-add key, board excludes private data), `npm run check` OK.
 
 **Left.** Owner invites Maman; confirm her first login in production.
+
+## 2026-12-07 (afternoon) — Claude (Opus 5.5) with BSmile — Voyages
+
+**Ask.** A travel section: a trip has a name, start day, money for it; either of us can create it
+and share it with the other; follow spent / left, split per day, summary of the day, how much is
+left for the next day, and the end-of-trip summary. Benchmark requested.
+
+**Benchmark.** TravelSpend, Costari, TripWallet (remaining daily budget, spread expenses over days,
+shared trips for couples, multi-currency, trip summary), Trail Wallet (adjusted daily budget for the
+rest of the trip; spreading hotel costs), Tricount / Splitwise (who paid, balances).
+
+**Done.** Kinds `trip` / `texp`; `tripSummary()` (adjusted daily budget, spread costs, tomorrow,
+average, most expensive day, by category, by person) with unit test; server `checkTripOp` +
+member-based visibility + tombstones on unshare; UI tab **Voyages** (list with status chips, trip page
+with today / tomorrow, "Pour tout le voyage", day by day, summary; trip sheet with dates, budget,
+currency + rate, share toggles, live per-day preview; expense sheet with categories, who paid,
+"réparti sur tout le voyage"); home shows a live trip; FAB adds a trip expense on a trip page;
+demo trips (Lisbonne in progress, Chefchaouen coming). SW cache v2.2.
+
+**Verified.** Unit 12/12, e2e 51/51 on a fresh DB (11 new trip checks, dates relative to today),
+`npm run check` OK, screenshots at 390 px (no horizontal overflow).
+
+**Left.** Owner tries it on the next trip; ideas in Next steps 6.

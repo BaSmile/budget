@@ -1,5 +1,6 @@
 # End-to-end test against `wrangler dev` (local D1). Run: python3 tests/e2e.py
-import json, re, urllib.request
+import json, re, urllib.request, datetime
+TODAY=datetime.date.today(); D=lambda n: (TODAY+datetime.timedelta(days=n)).isoformat()
 from playwright.sync_api import sync_playwright
 BASE='http://localhost:8787'
 def http(method, path, body=None, token=None):
@@ -109,6 +110,25 @@ with sync_playwright() as p:
     s,r=http('POST','/api/quick',{'amount':'45','payee':'Starbucks','category':'Loisirs'},tm); ok(s==200 and r['category']=='Loisirs','member quick-add goes to her budget: %s'%r.get('message'))
     s,r=http('POST','/api/quick',{'amount':'120','payee':'BIM','category':'Courses'},tm); ok(s==200 and r['category']=='Courses','member quick-add to a shared envelope still works')
     s,r=http('GET','/api/board',None,tb); ok(all(e['name'] in ('Courses','Gasoil') for e in r['envelopes']), 'board never shows private categories')
+    # ---- trips
+    pa.click('[data-tab=trips]'); pa.click('[data-edittrip=""] >> nth=0'); pa.fill('#tf [name=name]','Istanbul')
+    pa.fill('#tf [name=start]',D(-6)); pa.fill('#tf [name=end]',D(24)); pa.fill('#tf [name=budget]','31000'); pa.select_option('#tf [name=cur]','TRY'); pa.fill('#tf [name=rate]','0,3')
+    pa.click('#tf button.primary'); pa.wait_for_timeout(1200)
+    s,r=api(pa,'state'); trips=[i for i in r['items'] if i['k']=='trip' and i['d']]; tid=trips[0]['id'] if trips else None
+    ok(len(trips)==1 and sorted(trips[0]['d']['members'])==sorted([r['me']['id'],mid]) and trips[0]['d']['budget']==3100000, 'admin creates a trip shared with Maman by default')
+    s,r=api(pm,'ops',{'ops':[{'k':'texp','id':'te1','d':{'trip':tid,'date':D(-5),'amt':150000,'cat':'repas','note':'Kebab','by':mid}}]}); ok(s==200,'Maman adds an expense to the shared trip')
+    s,r=api(pm,'ops',{'ops':[{'k':'texp','id':'te2','d':{'trip':tid,'date':D(-5),'amt':-5,'cat':'repas'}}]}); ok(s==400,'negative trip expense refused')
+    s,r=api(pa,'ops',{'ops':[{'k':'trip','id':'tprivate','d':{'name':'Surprise','start':'2027-02-01','end':'2027-02-03','budget':100000,'cur':'DH','members':[]}}]}); ok(s==200,'admin creates a private trip')
+    s,r=api(pm,'state'); names=[i['d']['name'] for i in r['items'] if i['k']=='trip' and i['d']]
+    ok(names==['Istanbul'] and any(i['k']=='texp' and i['d'] and i['d']['note']=='Kebab' for i in r['items']), 'Maman sees the shared trip only: %s'%names)
+    s,r=api(pm,'ops',{'ops':[{'k':'texp','id':'te3','d':{'trip':'tprivate','date':'2027-02-01','amt':100,'cat':'repas'}}]}); ok(s==403,'Maman cannot write into a trip not shared with her')
+    s,r=api(pm,'ops',{'ops':[{'k':'trip','id':'tprivate','d':None}]}); ok(s==403,'Maman cannot delete a trip not shared with her')
+    pa.reload(); pa.wait_for_selector('#app:not(.hide)'); pa.click('[data-tab=trips]'); pa.click(f'[data-trip="{tid}"] >> nth=0'); pa.wait_for_timeout(400); tv=pa.inner_text('#view')
+    ok('Kebab' in tv and 'Aujourd’hui' in tv and 'TRY' in tv, 'trip page shows today, the day list and the shared expense')
+    pa.click('#addBtn'); pa.fill('#ef [name=amt]','200'); pa.click('[data-tc=transport]'); pa.click('#ef button.primary'); pa.wait_for_timeout(1000)
+    ok('Aujourd’hui' in pa.inner_text('.toast') or 'Reste' in pa.inner_text('.toast'), 'adding a trip expense tells what is left: '+pa.inner_text('.toast'))
+    s,r=api(pa,'ops',{'ops':[{'k':'trip','id':tid,'d':{**trips[0]['d'],'members':[r_me] if (r_me:=api(pa,'state')[1]['me']['id']) else []}}]}); ok(s==200,'admin unshares the trip')
+    s,r=api(pm,'state'); ok(any(i['k']=='trip' and i['id']==tid and i['d'] is None for i in r['items']) and not any(i['k']=='texp' and i['d'] for i in r['items']), 'unshared trip and its expenses leave her device')
     s,r=http('POST','/api/login',{'username':'maman','password':'nope'}); ok(s==401,'wrong password rejected')
     print('ERRORS:', [e for e in errs if e.startswith('js')] or 'none'); b.close()
 print('FAILED:' if errs else 'ALL PASSED', [e for e in errs if not e.startswith('js')])

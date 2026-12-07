@@ -247,3 +247,7 @@ label.f .field { margin-top: 5px; font-weight: 400; color: var(--ink); }
 .month b { white-space: nowrap; }
 @media (max-width: 600px) { .hbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 92px; } }
 .hbar > .num { text-align: right; }
+.avs { display: inline-flex; gap: 3px; vertical-align: middle; }
+.trip-big { font-size: clamp(1.7rem, 8vw, 2.2rem); font-weight: 800; letter-spacing: -.02em; margin-top: 4px; }
+.tday { display: flex; align-items: center; gap: 8px; margin: 16px 4px 6px; font-size: .9rem; }
+.tday > div { min-width: 0; }

@@ -106,3 +106,25 @@ test('each budget computes on its own', () => {
   assert.equal(mine.cats.has('c-house'), false);
   assert.ok(C.seedPersonal('u2').every(i => i.d.owner === 'u2'));
 });
+
+test('trips: adjusted daily budget, spread costs, summary', () => {
+  const trip = { start: '2027-07-01', end: '2027-07-05', budget: 500000, members: ['u1', 'u2'] }; // 5 000 for 5 days
+  const e = (date, amt, extra = {}) => ({ date, amt, cat: 'repas', by: 'u1', ...extra });
+  const exps = [e('2027-06-10', 100000, { cat: 'logement', whole: 1 }), // hotel booked before: comes off the pool
+    e('2027-07-01', 120000), e('2027-07-02', 40000, { by: 'u2' })];
+  const r = C.tripSummary(trip, exps, '2027-07-02');
+  assert.equal(r.status, 'live'); assert.equal(r.dayIndex, 1);
+  assert.equal(r.pool, 400000); assert.equal(r.perDayPlanned, 80000);
+  assert.equal(r.days[0].allowance, 80000); assert.equal(r.days[0].left, -40000);
+  assert.equal(r.days[1].allowance, 70000);            // (4 000 − 1 200) / 4: day 1 overspent, the rest adjusts
+  assert.equal(r.today.left, 30000);
+  assert.equal(r.tomorrow, 80000);                     // (4 000 − 1 600) / 3
+  assert.equal(r.days[4].allowance, 80000);             // every future day shows the same even share
+  assert.equal(r.left, 240000);
+  assert.deepEqual(r.byWho, [['u1', 220000], ['u2', 40000]]);
+  assert.equal(C.tripSummary(trip, [], '2027-06-28').startsIn, 3);
+  assert.equal(C.tripSummary(trip, exps, '2027-08-01').status, 'done');
+  const me = { id: 'u3', role: 'admin' };
+  assert.equal(C.canSeeItem('trip', trip, me, () => false), false);
+  assert.equal(C.canSeeItem('texp', { trip: 't1' }, { id: 'u2' }, () => false, () => ['u1', 'u2']), true);
+});

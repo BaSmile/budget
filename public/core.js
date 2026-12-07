@@ -30,7 +30,7 @@ export const fmt = c => { c = c || 0; return (c % 100 === 0 ? nf0 : nf2).format(
 export const dh = c => fmt(c) + ' DH';
 
 /* ---------- state ---------- */
-export const KINDS = ['group', 'cat', 'account', 'assign', 'tx', 'settings'];
+export const KINDS = ['group', 'cat', 'account', 'assign', 'tx', 'settings', 'trip', 'texp'];
 export const emptyState = () => Object.fromEntries(KINDS.map(k => [k, new Map()]));
 export const sorted = map => [...map.entries()].map(([id, d]) => ({ id, ...d })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.name).localeCompare(b.name));
 export const assignId = (ym, cat) => `${ym}|${cat}`;
@@ -207,7 +207,9 @@ export function parseBankText(text) {
 
 /* What a household member is allowed to see. Admins see everything; members see shared
    envelopes, their transactions and their own entries.                                 */
-export function canSeeItem(kind, d, me, isSharedCat) {
+export function canSeeItem(kind, d, me, isSharedCat, tripMembers = () => null) {
+  if (kind === 'trip') return (d.members || []).includes(me.id); // trips: whoever created it + whoever it is shared with
+  if (kind === 'texp') return (tripMembers(d.trip) || []).includes(me.id);
   if (d.owner) return d.owner === me.id; // a private budget is seen by its owner only
   if (me.role === 'admin') return true;
   if (kind === 'group' || kind === 'account' || kind === 'settings') return true;
@@ -253,6 +255,58 @@ export function seedPersonal(uid) {
   items.push({ k: 'account', id: p + 'cash', d: { name: 'Mes espèces', type: 'cash', order: 1, owner: uid } });
   items.push({ k: 'settings', id: p + 'seeded', d: { seeded: 1, owner: uid } });
   return items;
+}
+
+/* ---------- trips ----------
+   trip: {name, start: 'YYYY-MM-DD', end: 'YYYY-MM-DD', budget (centimes of `cur`), cur: 'EUR', rate: DH per 1 unit (optional),
+          members: [userId…], by}
+   texp: {trip, date, amt (centimes of the trip currency, > 0), cat, note, by, whole: 1 if spread over the whole trip}
+   The daily budget is "adjusted" every day (Trail Wallet style): what is left of the pool divided by the days left,
+   so a cheap day gives more to the next days and an expensive day takes from them. Spread expenses (hotel, flights)
+   and anything dated outside the trip come out of the pool before it is split into days.                        */
+export const TRIP_CATS = [
+  ['logement', 'Logement', '🛏'], ['repas', 'Repas', '🍽'], ['transport', 'Transport', '🚕'], ['activites', 'Activités', '🎟'],
+  ['courses', 'Courses', '🛒'], ['shopping', 'Shopping', '🛍'], ['autre', 'Autre', '•'],
+];
+export const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+export const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5);
+
+export function tripSummary(trip, expenses, today = todayISO()) {
+  const N = Math.max(1, daysBetween(trip.start, trip.end) + 1);
+  const exps = expenses.filter(e => e.amt > 0);
+  const inTrip = e => !e.whole && e.date >= trip.start && e.date <= trip.end;
+  const spread = exps.filter(e => !inTrip(e)).reduce((s, e) => s + e.amt, 0);
+  const spent = exps.reduce((s, e) => s + e.amt, 0);
+  const pool = trip.budget - spread; // what can be spent day by day
+  const status = today < trip.start ? 'soon' : today > trip.end ? 'done' : 'live';
+  const ti = status === 'live' ? daysBetween(trip.start, today) : null;
+  const firstFuture = status === 'soon' ? 0 : status === 'live' ? ti + 1 : N; // days not lived yet share what is left evenly
+  const days = [];
+  let before = 0, futureShare = null;
+  for (let i = 0; i < N; i++) {
+    const date = addDays(trip.start, i);
+    const list = exps.filter(e => inTrip(e) && e.date === date);
+    const daySpent = list.reduce((s, e) => s + e.amt, 0);
+    if (i === firstFuture) futureShare = Math.floor((pool - before) / (N - i));
+    const allowance = i >= firstFuture ? futureShare : Math.floor((pool - before) / (N - i)); // adjusted daily budget
+    days.push({ i, date, spent: daySpent, allowance, left: allowance - daySpent, list, future: i >= firstFuture });
+    before += daySpent;
+  }
+  const todayDay = ti != null ? days[ti] : null;
+  const spentThrough = ti != null ? days.slice(0, ti + 1).reduce((s, d) => s + d.spent, 0) : null;
+  const tomorrow = ti != null && ti < N - 1 ? Math.floor((pool - spentThrough) / (N - ti - 1)) : null;
+  const byCat = new Map(), byWho = new Map();
+  for (const e of exps) { byCat.set(e.cat || 'autre', (byCat.get(e.cat || 'autre') || 0) + e.amt); byWho.set(e.by, (byWho.get(e.by) || 0) + e.amt); }
+  const lived = status === 'done' ? N : status === 'live' ? ti + 1 : 0;
+  const dayTotals = days.slice(0, lived).map(d => d.spent);
+  return {
+    N, status, startsIn: status === 'soon' ? daysBetween(today, trip.start) : null, dayIndex: ti,
+    budget: trip.budget, spent, left: trip.budget - spent, spread, pool, perDayPlanned: Math.floor(pool / N),
+    days, today: todayDay, tomorrow,
+    avgPerDay: lived ? Math.round(dayTotals.reduce((a, b) => a + b, 0) / lived) : 0,
+    maxDay: lived ? days.slice(0, lived).reduce((m, d) => d.spent > m.spent ? d : m) : null,
+    byCat: [...byCat].sort((a, b) => b[1] - a[1]), byWho: [...byWho].sort((a, b) => b[1] - a[1]),
+  };
 }
 
 export const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-5);

@@ -1,6 +1,6 @@
 // Budget API — Cloudflare Worker + D1. Static files in /public are served by the assets binding.
 import { emptyState, compute, dueAutoTx, parseBankText, guessCategory, canSeeItem, seedItems, catsInOrder,
-         todayISO, ymOf, parseAmount, norm, upcomingAuto, KINDS, dh, ownerOf, scopeState, seedPersonal } from '../public/core.js';
+         todayISO, ymOf, parseAmount, norm, upcomingAuto, KINDS, dh, ownerOf, scopeState, seedPersonal, TRIP_CATS } from '../public/core.js';
 import SCHEMA from '../schema.sql';
 
 const SESSION_DAYS = 60;
@@ -117,12 +117,20 @@ function cleanTx(d, me, prev) {
 async function applyOps(env, me, ops) {
   if (!Array.isArray(ops) || ops.length > 2000) bad('Requête invalide');
   const { S } = await loadState(env, me.hid);
+  let users = null;
+  const householdIds = async () => users ??= new Set((await env.DB.prepare('SELECT id FROM users WHERE hid=?').bind(me.hid).all()).results.map(r => r.id));
   const out = [];
   for (const o of ops) {
     if (!KINDS.includes(o.k) || !ID_RE.test(String(o.id))) bad('Élément invalide');
     let d = o.d;
     if (d != null && (typeof d !== 'object' || Array.isArray(d) || JSON.stringify(d).length > 4000)) bad('Élément trop grand');
     const prev = S[o.k].get(o.id);
+    if (o.k === 'trip' || o.k === 'texp') { // trips live outside the budgets: shared by their members list
+      d = await checkTripOp(o, d, prev, S, me, householdIds);
+      out.push({ k: o.k, id: String(o.id), d: d ?? null });
+      d ? S[o.k].set(o.id, d) : S[o.k].delete(o.id);
+      continue;
+    }
     const scope = d ? ownerOf(d) : ownerOf(prev); // '' = family budget, userId = that person's private budget
     // 1. A private budget is written by its owner only, and an item never moves between budgets.
     if (prev && ownerOf(prev) !== scope) bad('Accès refusé', 403);
@@ -149,6 +157,32 @@ async function applyOps(env, me, ops) {
   return writeItems(env, me.hid, me.id, out);
 }
 
+const isDay = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+async function checkTripOp(o, d, prev, S, me, householdIds) {
+  const member = t => !!t && (t.members || []).includes(me.id);
+  if (o.k === 'trip') {
+    if (prev && !member(prev)) bad('Ce voyage n’est pas partagé avec vous.', 403);
+    if (!d) return null; // any member can delete the trip
+    const ids = await householdIds();
+    const members = [...new Set((Array.isArray(d.members) ? d.members : []).map(String))].filter(id => ids.has(id));
+    if (!members.includes(me.id)) members.unshift(me.id);
+    if (!isDay(d.start) || !isDay(d.end) || d.end < d.start) bad('Dates du voyage invalides');
+    if (!Number.isInteger(d.budget) || d.budget < 0) bad('Budget invalide');
+    const rate = Number(d.rate);
+    return { name: String(d.name || 'Voyage').slice(0, 60), start: d.start, end: d.end, budget: d.budget,
+      cur: String(d.cur || 'DH').slice(0, 8), rate: Number.isFinite(rate) && rate > 0 ? rate : null, members, by: prev?.by || me.id };
+  }
+  const tripOf = x => x && S.trip.get(x.trip);
+  if (prev && !member(tripOf(prev))) bad('Accès refusé', 403);
+  if (!d) return null;
+  const trip = tripOf(d);
+  if (!member(trip)) bad('Ce voyage n’est pas partagé avec vous.', 403);
+  if (!Number.isInteger(d.amt) || d.amt <= 0) bad('Montant invalide');
+  return { trip: String(d.trip), date: isDay(d.date) ? d.date : todayISO(), amt: d.amt,
+    cat: TRIP_CATS.some(([k]) => k === d.cat) ? d.cat : 'autre', note: String(d.note || '').slice(0, 120),
+    by: trip.members.includes(d.by) ? d.by : me.id, ...(d.whole ? { whole: 1 } : {}) };
+}
+
 async function ensurePersonalBudget(env, me) { // members get a private budget with default categories, once
   if (me.role === 'admin') return;
   const flag = `p-${me.id}-seeded`;
@@ -165,7 +199,12 @@ async function stateFor(env, me, since) {
   const cats = (await env.DB.prepare("SELECT id,data,del FROM items WHERE hid=? AND kind='cat'").bind(me.hid).all()).results
     .map(r => ({ id: r.id, d: r.del ? null : JSON.parse(r.data) }));
   const sharedIds = new Set(cats.filter(c => c.d && !c.d.owner && c.d.shared).map(c => c.id));
-  items = items.filter(i => i.d == null || canSeeItem(i.k, i.d, me, id => sharedIds.has(id)));
+  const trips = new Map((await env.DB.prepare("SELECT id,data FROM items WHERE hid=? AND kind='trip' AND del=0").bind(me.hid).all()).results
+    .map(r => [r.id, JSON.parse(r.data)]));
+  items = items.filter(i => i.d == null || canSeeItem(i.k, i.d, me, id => sharedIds.has(id), id => trips.get(id)?.members));
+  // a trip that is no longer shared with this person disappears from their device
+  const seenTrips = new Set(items.filter(i => i.k === 'trip').map(i => i.id));
+  for (const [id, t] of trips) if (!t.members?.includes(me.id) && !seenTrips.has(id)) items.push({ k: 'trip', id, d: null });
   if (me.role !== 'admin') { // family envelopes that stopped being shared disappear from the member's device
     const present = new Set(items.filter(i => i.k === 'cat').map(i => i.id));
     for (const c of cats) if (c.d && !c.d.owner && !c.d.shared && !present.has(c.id)) items.push({ k: 'cat', id: c.id, d: null });

@@ -9,9 +9,9 @@ Un budget **base zéro** (la méthode YNAB : chaque dirham a un job), fait pour 
 |---|---|---|---|
 | ![Accueil](docs/accueil.png) | ![Maman](docs/maman.png) | ![Budget de Maman](docs/maman-budget.png) | ![Ajout](docs/ajout.png) |
 
-| Budget | Rapports |
-|---|---|
-| ![Budget](docs/budget.png) | ![Rapports](docs/rapports.png) |
+| Budget | Rapports | Voyages | Un voyage, jour par jour |
+|---|---|---|---|
+| ![Budget](docs/budget.png) | ![Rapports](docs/rapports.png) | ![Voyages](docs/voyages.png) | ![Voyage](docs/voyage.png) |
 
 Démo sans serveur (fausses données) : https://claude.ai/artifact/N6Bd7Q6QWjfZyVpX8fPtrW
 
@@ -80,6 +80,21 @@ Ouvre **https://budget.bassim-raji.workers.dev**, puis tape le code de configura
 
 ---
 
+## ✈ Voyages
+
+Un budget à part pour chaque voyage, en dehors du budget du mois.
+
+1. **Voyages → ＋ Nouveau voyage** : un nom, les dates de départ et de retour, l’argent prévu (espèces + carte) et la monnaie (DH, EUR, TRY…). Pour une monnaie étrangère, tu peux mettre le taux (« 1 EUR = 10,8 DH ») : l’app affiche alors aussi l’équivalent en DH.
+2. **Partager avec** : le voyage est partagé avec l’autre par défaut. Décoche si c’est une surprise : il reste alors privé. Chacun de vous deux peut créer un voyage.
+3. Pendant le voyage, touche **＋** pour noter une dépense : montant, type (Logement, Repas, Transport, Activités, Courses, Shopping, Autre), note, qui a payé.
+
+Ce que l’app calcule :
+- **Aujourd’hui** : combien il reste à dépenser aujourd’hui, et **combien vous aurez demain** par jour.
+- **Le budget du jour s’ajuste** : ce qui reste est partagé entre les jours qui restent. Un jour économe donne plus aux jours suivants, et un jour cher leur en prend.
+- **Réparti sur tout le voyage** : l’hôtel ou les billets d’avion ne comptent pas sur un seul jour. Ils sont retirés de l’enveloppe avant le calcul par jour. Une dépense datée avant le départ (une réservation) est rangée là aussi.
+- **Jour par jour** : pour chaque jour, ce qui a été dépensé, le budget de ce jour, et le reste (+) ou le dépassement (−).
+- **Bilan** : la moyenne par jour, le jour le plus cher, la répartition par type, et qui a payé quoi.
+
 ## Automatisations
 
 ### 📱 Raccourci iPhone « J’ai dépensé » (Siri, bouton Action, ou étiquette NFC sur le frigo)
@@ -112,6 +127,7 @@ Crée une clé *Tableau du frigo* (lecture seule). Le Worker frigo-board peut al
 | Budget de la famille | Tout : À assigner, catégories, objectifs, comptes, rapports | Seulement les enveloppes partagées : ce qu’il reste, + dépense |
 | Budget privé de Maman | **Rien** (ni catégories, ni montants, ni opérations) | Tout : ses comptes, ses revenus, À assigner, ses catégories, ses rapports |
 | Ajouter une dépense | Dans le budget de la famille | Dans son budget, ou dans une enveloppe partagée (payée alors depuis un compte de la famille, ex. Espèces) |
+| Voyages | Ceux qu’il a créés ou qu’on lui a partagés | Pareil |
 
 C’est **le serveur** qui filtre : le téléphone de Papa ne reçoit jamais le budget de Maman, et celui de Maman ne reçoit jamais les catégories privées de la famille ni le salaire.
 À savoir : les données sont rangées dans la base Cloudflare de ton compte. L’app ne te les montre pas, mais quelqu’un qui ouvre la base directement dans Cloudflare pourrait les lire.
